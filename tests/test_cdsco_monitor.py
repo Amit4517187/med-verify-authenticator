@@ -255,3 +255,76 @@ def test_production_table_refused_before_write(monkeypatch):
 
     with pytest.raises(ValueError, match="Refusing to write to production table"):
         cm.get_staging_config()
+
+
+def test_parse_notices_uses_headers_for_fdc_and_gazette_rows():
+    fdc_html = """
+    <html><body><table>
+      <tr><th>S.No</th><th>Title / Subject</th><th>Release Date</th><th>Download</th></tr>
+      <tr>
+        <td><a href="download_file_division.jsp?num_id=MTQ1Njc=">1</a></td>
+        <td>Circular Regarding Approval of FDC without approval of DCGI</td>
+        <td>18-04-2018</td>
+        <td><a href="download_file_division.jsp?num_id=MTQ1Njc=">Download</a></td>
+      </tr>
+    </table></body></html>
+    """
+    fdc_notices, ok1 = cm.parse_notices_from_html(
+        fdc_html, cm.SOURCES[0]["url"], cm.SOURCES[0]["name"]
+    )
+    assert ok1 is True
+    assert len(fdc_notices) == 1
+    assert fdc_notices[0].title == "Circular Regarding Approval of FDC without approval of DCGI"
+    assert fdc_notices[0].release_date == "18-04-2018"
+
+    gazette_html = """
+    <html><body><table>
+      <tr><th>Sl. No.</th><th>Notification</th><th>Date of Issue</th><th>File</th></tr>
+      <tr>
+        <td>1</td>
+        <td>G.S.R. 123(E) Prohibition of FDCs under Section 26A</td>
+        <td>2024-08-21</td>
+        <td><a href="/opencms/export/sites/default/gazette_2024.pdf">View</a></td>
+      </tr>
+    </table></body></html>
+    """
+    gaz_notices, ok2 = cm.parse_notices_from_html(
+        gazette_html, cm.SOURCES[1]["url"], cm.SOURCES[1]["name"]
+    )
+    assert ok2 is True
+    assert len(gaz_notices) == 1
+    assert gaz_notices[0].title == "G.S.R. 123(E) Prohibition of FDCs under Section 26A"
+    assert gaz_notices[0].release_date == "2024-08-21"
+
+
+def test_discovery_verifies_one_sample_per_source_and_keeps_manual_review_separate(monkeypatch, capsys):
+    n1 = cm.NoticeItem(
+        source_name=cm.SOURCES[0]["name"],
+        source_page=cm.SOURCES[0]["url"],
+        title="FDC Notice 1",
+        release_date="18-04-2018",
+        download_id="1",
+        download_url="https://www.cdsco.gov.in/fdc1.pdf",
+    )
+    n2 = cm.NoticeItem(
+        source_name=cm.SOURCES[1]["name"],
+        source_page=cm.SOURCES[1]["url"],
+        title="Gazette Notice 1",
+        release_date="21-08-2024",
+        download_id="2",
+        download_url="https://www.cdsco.gov.in/gaz1.pdf",
+    )
+
+    monkeypatch.setattr(
+        cm,
+        "fetch_source_notices",
+        lambda s, src: cm.SourceResult(src["name"], src["url"], "ok", [n1] if src == cm.SOURCES[0] else [n2]),
+    )
+    monkeypatch.setattr(cm, "download_pdf_bytes", lambda s, u: (b"%PDF-1.4\n", u))
+    monkeypatch.setattr(cm, "extract_candidates_from_pdf_bytes", lambda b: ([], "needs_manual_review_scanned"))
+
+    rc = cm.run_discovery(session=MagicMock())
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "samples_verified=2 failures=0" in out
+    assert "pdf_verified=True review_status=needs_manual_review_scanned" in out

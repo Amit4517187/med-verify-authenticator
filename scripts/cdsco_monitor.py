@@ -208,6 +208,29 @@ def _is_notice_link(href: str) -> bool:
     return False
 
 
+def _find_header_indices(table) -> Tuple[Optional[int], Optional[int]]:
+    """Map title and release_date column indices from table headers."""
+    header_row = None
+    for tr in table.find_all("tr"):
+        if tr.find_all("th"):
+            header_row = tr
+            break
+    if not header_row:
+        return None, None
+
+    headers = [th.get_text(" ", strip=True).lower() for th in header_row.find_all(["th", "td"])]
+    title_idx: Optional[int] = None
+    date_idx: Optional[int] = None
+
+    for idx, h in enumerate(headers):
+        if title_idx is None and any(k in h for k in ("title", "subject", "notification", "particulars", "description", "circular", "name")):
+            if not any(s in h for s in ("sl", "s.no", "serial")):
+                title_idx = idx
+        if date_idx is None and any(k in h for k in ("date", "release", "issued", "published")):
+            date_idx = idx
+    return title_idx, date_idx
+
+
 def parse_notices_from_html(html: str, response_url: str, source_name: str) -> Tuple[List[NoticeItem], bool]:
     """
     Parse notice rows from CDSCO index HTML.
@@ -219,7 +242,10 @@ def parse_notices_from_html(html: str, response_url: str, source_name: str) -> T
     seen_urls: Set[str] = set()
 
     for table in tables:
+        title_idx, date_idx = _find_header_indices(table)
         for row in table.find_all("tr"):
+            if row.find_all("th") and not row.find_all("td"):
+                continue
             links = [a for a in row.find_all("a", href=True) if _is_notice_link(a["href"].strip())]
             if not links:
                 continue
@@ -232,12 +258,22 @@ def parse_notices_from_html(html: str, response_url: str, source_name: str) -> T
                     continue
                 seen_urls.add(abs_url)
 
-                title = a.get_text(" ", strip=True) or (cells[0] if cells else "Untitled Notice")
-                if title.lower() in {"download", "view", "pdf", "click here"} and len(cells) >= 2:
-                    title = cells[1] if len(cells[1]) > 3 else cells[0]
+                link_text = a.get_text(" ", strip=True)
+                if title_idx is not None and title_idx < len(cells) and cells[title_idx]:
+                    title = cells[title_idx]
+                elif link_text and not re.fullmatch(r"\d+", link_text) and link_text.lower() not in {"download", "view", "pdf", "click here"}:
+                    title = link_text
+                else:
+                    non_serial = [c for c in cells if c and not re.fullmatch(r"\d+", c) and c.lower() not in {"download", "view", "pdf", "click here"}]
+                    title = non_serial[0] if non_serial else (link_text or "Untitled Notice")
 
-                date_match = re.search(r"\b(\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}-\d{2}-\d{2})\b", row_text)
-                release_date = date_match.group(1) if date_match else ""
+                release_date = ""
+                if date_idx is not None and date_idx < len(cells) and cells[date_idx]:
+                    date_match = re.search(r"\b(\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}-\d{2}-\d{2})\b", cells[date_idx])
+                    release_date = date_match.group(1) if date_match else cells[date_idx]
+                else:
+                    date_match = re.search(r"\b(\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}-\d{2}-\d{2})\b", row_text)
+                    release_date = date_match.group(1) if date_match else ""
 
                 notices.append(
                     NoticeItem(
@@ -489,7 +525,7 @@ def run_discovery(session: Optional[requests.Session] = None) -> int:
 
     total_notices = 0
     failures = 0
-    sample_verified = False
+    samples_verified = 0
 
     for res in results:
         if res.status != "ok":
@@ -499,26 +535,27 @@ def run_discovery(session: Optional[requests.Session] = None) -> int:
             total_notices += len(res.notices)
             print(f"[OK] {res.source_name}: {len(res.notices)} notice(s) found")
 
-    # Verify one sample PDF if any notices were found
+    # Verify one sample PDF per healthy source that has notices
     for res in results:
-        if res.status == "ok" and res.notices and not sample_verified:
+        if res.status == "ok" and res.notices:
             sample = res.notices[0]
             try:
                 pdf_bytes, final_url = download_pdf_bytes(sess, sample.download_url)
                 candidates, review_status = extract_candidates_from_pdf_bytes(pdf_bytes)
-                sample_verified = True
+                samples_verified += 1
                 print(
-                    f"[SAMPLE VERIFIED] title={sample.title!r} url={final_url} "
-                    f"bytes={len(pdf_bytes)} status={review_status} candidates={len(candidates)}"
+                    f"[SAMPLE VERIFIED] source={res.source_name!r} title={sample.title!r} "
+                    f"date={sample.release_date!r} url={final_url} "
+                    f"bytes={len(pdf_bytes)} pdf_verified=True review_status={review_status} "
+                    f"candidates={len(candidates)}"
                 )
             except Exception as e:
                 failures += 1
-                print(f"[SAMPLE FAIL] {sample.download_url}: {e}")
-            break
+                print(f"[SAMPLE FAIL] source={res.source_name!r} {sample.download_url}: {e}")
 
     print(
         f"SUMMARY mode=discovery sources={len(SOURCES)} notices={total_notices} "
-        f"sample_verified={sample_verified} failures={failures}"
+        f"samples_verified={samples_verified} failures={failures}"
     )
     return 1 if failures > 0 else 0
 
