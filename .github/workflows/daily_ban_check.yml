@@ -1,54 +1,88 @@
-name: 🔴 Daily CDSCO Ban Monitor
+name: Daily CDSCO Ban Monitor
 
 on:
   schedule:
-    - cron: '30 18 * * *'   # Runs at 18:30 UTC = midnight IST every night
-  workflow_dispatch:          # Also allows one-click manual trigger from GitHub UI
+    - cron: '30 18 * * *'   # 18:30 UTC = 00:00 IST (discovery-only)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Run mode (discovery is credential-free and read-only)'
+        required: true
+        default: 'discovery'
+        type: choice
+        options:
+          - discovery
+          - staging
+
+permissions:
+  contents: read
 
 jobs:
-  monitor-cdsco:
-    name: Check CDSCO for Newly Banned Drugs
+  discovery:
+    name: CDSCO Discovery (Read-Only)
+    if: github.event_name == 'schedule' || github.event.inputs.mode == 'discovery'
     runs-on: ubuntu-latest
-
     permissions:
-      contents: write         # Needed to commit updated processed_pdfs.json back
+      contents: read
 
     steps:
-      - name: 📥 Checkout repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: 🐍 Set up Python 3.11
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: 📦 Install dependencies
+      - name: Install dependencies
+        run: |
+          pip install --quiet \
+            pdfplumber \
+            requests \
+            beautifulsoup4 \
+            python-dotenv \
+            lxml
+
+      - name: Run CDSCO Discovery
+        run: python scripts/cdsco_monitor.py --mode discovery
+
+  staging:
+    name: CDSCO Staging Ingestion (Opt-In)
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'staging'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
         run: |
           pip install --quiet \
             pdfplumber \
             requests \
             beautifulsoup4 \
             google-cloud-bigquery \
-            google-cloud-bigquery-storage \
             google-auth \
             python-dotenv \
-            lxml \
-            db-dtypes
+            lxml
 
-      - name: 🔍 Run CDSCO Monitor
+      - name: Run CDSCO Staging
         env:
           GCP_JSON_KEY: ${{ secrets.GCP_JSON_KEY }}
           BIGQUERY_PROJECT: ${{ secrets.BIGQUERY_PROJECT }}
-        run: python scripts/cdsco_monitor.py
+          BIGQUERY_DATASET: ${{ secrets.BIGQUERY_DATASET }}
+          BIGQUERY_LOCATION: ${{ secrets.BIGQUERY_LOCATION }}
+          BIGQUERY_STAGING_TABLE: ${{ secrets.BIGQUERY_STAGING_TABLE }}
+        run: python scripts/cdsco_monitor.py --mode staging
 
-      - name: 🛡️ Run DB Immortality Protocol
-        if: always()
-        env:
-          GCP_JSON_KEY: ${{ secrets.GCP_JSON_KEY }}
-          BIGQUERY_PROJECT: ${{ secrets.BIGQUERY_PROJECT }}
-        run: python scripts/db_immortality.py
-
-      - name: 💾 Commit updated PDF tracker
+      - name: Commit updated PDF tracker
         run: |
           git config --global user.name 'MedVerify Bot'
           git config --global user.email 'bot@medverify.app'
