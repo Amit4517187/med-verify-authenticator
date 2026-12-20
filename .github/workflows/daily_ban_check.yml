@@ -29,14 +29,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Install dependencies
         run: |
-          pip install --quiet \
+          python3 -m pip install --quiet \
             pdfplumber \
             requests \
             beautifulsoup4 \
@@ -44,7 +39,7 @@ jobs:
             lxml
 
       - name: Run CDSCO Discovery
-        run: python scripts/cdsco_monitor.py --mode discovery
+        run: python3 scripts/cdsco_monitor.py --mode discovery
 
   staging:
     name: CDSCO Staging Ingestion (Opt-In)
@@ -57,14 +52,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Install dependencies
         run: |
-          pip install --quiet \
+          python3 -m pip install --quiet \
             pdfplumber \
             requests \
             beautifulsoup4 \
@@ -80,7 +70,7 @@ jobs:
           BIGQUERY_DATASET: ${{ secrets.BIGQUERY_DATASET }}
           BIGQUERY_LOCATION: ${{ secrets.BIGQUERY_LOCATION }}
           BIGQUERY_STAGING_TABLE: ${{ secrets.BIGQUERY_STAGING_TABLE }}
-        run: python scripts/cdsco_monitor.py --mode staging
+        run: python3 scripts/cdsco_monitor.py --mode staging
 
       - name: Commit updated PDF tracker
         run: |
