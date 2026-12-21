@@ -15,7 +15,10 @@ import InstallPWA from "@/components/InstallPWA";
 interface CabinetItem {
   id: string;
   name: string;
-  expiryDate: string;
+  expiryDate?: string;
+  expirySource?: string;
+  addedAt: string;
+  composition?: string;
 }
 
 const Index = () => {
@@ -62,7 +65,7 @@ const Index = () => {
       const stored = JSON.parse(localStorage.getItem("medverify_cabinet") || "[]");
       // Sort by expiry date (closest first)
       stored.sort((a: CabinetItem, b: CabinetItem) => 
-        new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime()
+        (a.expiryDate ? Date.parse(a.expiryDate) : Infinity) - (b.expiryDate ? Date.parse(b.expiryDate) : Infinity)
       );
       setCabinet(stored);
     } catch {
@@ -256,15 +259,16 @@ const Index = () => {
                 </div>
                 <div>
                   <h2 className="font-display text-2xl font-bold">My Medicine Cabinet</h2>
-                  <p className="text-sm text-muted-foreground">Keep track of your genuine purchases and expiry dates.</p>
+                  <p className="text-sm text-muted-foreground">Saved medicines and expiry dates.</p>
                 </div>
               </div>
             </ScrollReveal>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
               {cabinet.map((med, idx) => {
-                const expired = isExpired(med.expiryDate);
-                const expiringSoon = !expired && isExpiringSoon(med.expiryDate);
+                const knownExpiry = med.expiryDate && med.expirySource === "batch_registry";
+                const expired = knownExpiry && isExpired(med.expiryDate);
+                const expiringSoon = knownExpiry && !expired && isExpiringSoon(med.expiryDate);
 
                 return (
                   <ScrollReveal key={med.id} delay={idx * 0.1}>
@@ -283,7 +287,7 @@ const Index = () => {
                         <div className="mt-4 flex items-center justify-between">
                           <div className={`flex items-center gap-1.5 text-xs font-semibold ${expired ? 'text-destructive' : expiringSoon ? 'text-warning' : 'text-primary'}`}>
                             {expired || expiringSoon ? <ClockAlert className="h-3.5 w-3.5" /> : <CalendarClock className="h-3.5 w-3.5" />}
-                            <span>Exp: {new Date(med.expiryDate).toLocaleDateString()}</span>
+                            <span>Exp: {med.expiryDate ? new Date(med.expiryDate).toLocaleDateString() : "Unknown"}{med.expiryDate && !knownExpiry && " (unconfirmed)"}</span>
                           </div>
                           <span className="text-[10px] text-muted-foreground">
                             Added: {new Date(med.addedAt).toLocaleDateString()}

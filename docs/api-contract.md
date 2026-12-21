@@ -1,79 +1,37 @@
-# MedVerify API Contract (Private)
+# MedVerify scan API
 
-This document defines the interface for the private MedVerify backend engine. The frontend consumes these endpoints without needing direct access to the backend source code.
+The web client sends its permitted origin. The existing API-key header remains available to authenticated callers.
 
-## 1. POST `/analyze`
-Main endpoint for medicine authentication via image or text.
+## Product lookup
 
-### Request
-- **Headers**: `Origin` (must match authorized domain)
-- **Body** (Multipart Form Data):
-  - `image`: (File) Optional. Photo of medicine packaging.
-  - `manual_text`: (String) Optional. Manually entered details.
-  - `medicineName`: (String) Optional.
-  - `batchNumber`: (String) Optional.
-  - `barcode`: (String) Optional.
-  - `manufacturer`: (String) Optional.
+`POST /analyze` accepts multipart fields `image`, `medicineName` or `manual_text`, `barcode`, `barcode_format`, `batchNumber`, and `lang`. A barcode selects identifier lookup. An image without a barcode selects OCR. Manual names and OCR candidates are checked against the medicine catalogue. A name, ingredient, or identifier match describes a record. It does not authenticate the physical package.
 
-### Response
-```json
-{
-  "status": "safe | verified_database | verified_barcode | verified_global | caution | danger | unable_to_verify",
-  "drug_name": "Medicine Name",
-  "composition": "Active ingredients",
-  "message": "Detailed analysis result",
-  "visual_risk_score": 0.05,
-  "evidence": {
-    "medicine_identified": "Yes/No",
-    "database_match": "Registry Name",
-    "regulatory_status": "Safe/Restricted",
-    "packaging_analysis": "Low Risk/High Risk",
-    "barcode_match": "Verified/Not Found",
-    "ocr_confidence": "High/Low"
-  },
-  "recommendation": "Safety recommendation string"
-}
-```
+The standalone `POST /lookup-barcode` accepts JSON containing the raw `barcode` and optional scanner `barcode_format`. Preserve ASCII group separators, punctuation, and leading zeroes. Both endpoints return decoded `gtin`, `batch_number`, and `encoded_expiry` when present. Encoded expiry is the six printed GS1 digits in YYMMDD order. It is independent of a registry expiry. If a Code 128 decoder loses GS1 separators, the API returns a scan notice and requests the printed lot.
 
-## 2. POST `/verify-batch`
-Cross-references batch details with manufacturer records.
+| Outcome | Analyze status | Standalone barcode status |
+| --- | --- | --- |
+| Identifier matched | verified_barcode | verified |
+| Registry recall | danger | recalled |
+| Completed identifier lookup without a match | not_found | not_found |
+| Incomplete lookup without a match | unavailable (HTTP 503) | unavailable (HTTP 503) |
 
-### Request
-```json
-{
-  "medicine_name": "String",
-  "batch_number": "String"
-}
-```
+Other analysis outcomes are `verified_database`, `verified_global`, `caution`, `danger`, and `unable_to_verify`. Invalid inputs return HTTP 400. Results can include `unavailable_sources` alongside a positive finding from another source. A successful ledger insert returns `traceability_id`. An unavailable ledger returns null. The optional `evidence.visual_score` is a raw, uncalibrated model output. The API omits it when prediction is unavailable or the image was not evaluated.
 
-### Response
-```json
-{
-  "status": "verified | recalled | not_found",
-  "message": "Status description",
-  "manufacturer": "Company Name",
-  "expiry_date": "YYYY-MM-DD"
-}
-```
+## Batch lookup
 
-## 3. GET `/recent-bans`
-Returns list of recently banned or recalled drugs.
+`POST /verify-batch` accepts JSON with `batch_number` and an optional `medicine_name`. Batch-only submissions can call it directly.
 
-### Response
-```json
-{
-  "recent_bans": [
-    { "drug_name": "String", "reason": "String" }
-  ]
-}
-```
+| Status | Meaning |
+| --- | --- |
+| verified | A registered product and lot matched and the alert checks completed. |
+| recalled | A registry record lists the batch as recalled. |
+| caution | A lab alert lists the batch and a failure reason. |
+| alert | An alert lists the batch without a failure reason. |
+| possible_recall | FDA enforcement text mentions the code. Compare the product and recall details. |
+| ambiguous | More than one product uses the submitted lot. |
+| not_found | The applicable lookups completed without a matching record. |
+| unavailable | A required source failed. The response includes HTTP 503 and the unavailable sources. |
 
-## 4. POST `/report`
-Flags a medicine result for review by the community/administrators.
+## Related endpoints
 
-### Request
-```json
-{
-  "medicine_name": "String"
-}
-```
+`GET /recent-bans` returns up to 50 names from the banned-drug table. The source has no entry timestamp. `POST /report` accepts `medicine_name` and returns success after the report is stored.

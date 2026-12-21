@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { Upload, Camera, Loader2, FileImage, WifiOff, Shield, X, ScanLine } from "lucide-react";
@@ -15,13 +15,6 @@ import { searchMedicineOffline, isOfflineDbReady, isOfflineDbLoading, getOffline
 import { ScrollReveal } from "@/components/animations/ScrollReveal";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
-
-const ANALYSIS_STEPS = [
-  "analyzingStep1",
-  "analyzingStep2",
-  "analyzingStep3",
-  "analyzingStep4",
-] as const;
 
 const ScanPage = () => {
   const { t, lang } = useLanguage();
@@ -51,7 +44,7 @@ const ScanPage = () => {
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
-  const [currentStep, setCurrentStep] = useState(0);
+  const [barcodeFormat, setBarcodeFormat] = useState("");
   const [showError, setShowError] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [errorType, setErrorType] = useState<"network" | "server" | "api" | "validation">("network");
@@ -63,18 +56,11 @@ const ScanPage = () => {
     manufacturer: "",
   });
 
-  const handleBarcodeDetected = (code: string) => {
+  const handleBarcodeDetected = useCallback((code: string, format = "") => {
+    setBarcodeFormat(format);
     setShowScanner(false);
     setForm((prev) => ({ ...prev, barcode: code }));
-  };
-
-  useEffect(() => {
-    if (!loading) return;
-    const interval = setInterval(() => {
-      setCurrentStep((prev) => (prev + 1) % ANALYSIS_STEPS.length);
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [loading]);
+  }, []);
 
   const processFile = (file: File) => {
     setImageFile(file);
@@ -108,7 +94,7 @@ const ScanPage = () => {
     const trimmedBarcode = form.barcode.trim();
     const trimmedMfg = form.manufacturer.trim();
 
-    if (!imageFile && !trimmedName && !trimmedBatch && !trimmedBarcode && !trimmedMfg) {
+    if (!imageFile && !trimmedName && !trimmedBatch && !trimmedBarcode) {
       setErrorType("validation");
       setErrorMessage("Please upload a medicine image or enter at least the medicine name or batch number.");
       setShowError(true);
@@ -116,20 +102,18 @@ const ScanPage = () => {
     }
 
     setLoading(true);
-    setCurrentStep(0);
 
     try {
       const formData = new FormData();
 
       if (imageFile) {
         formData.append("image", imageFile);
-      } else {
-        formData.append("medicineName", trimmedName);
-        formData.append("batchNumber", trimmedBatch);
-        formData.append("barcode", trimmedBarcode);
-        formData.append("manufacturer", trimmedMfg);
       }
-      // Always pass language so backend can generate response in correct language
+      formData.append("barcode_format", barcodeFormat);
+      formData.append("medicineName", trimmedName);
+      formData.append("batchNumber", trimmedBatch);
+      formData.append("barcode", trimmedBarcode);
+      formData.append("manufacturer", trimmedMfg);
       formData.append("lang", lang);
 
       let baseApiUrl = API_URL.trim();
@@ -147,80 +131,52 @@ const ScanPage = () => {
       const finalBase = baseApiUrl.endsWith("/") ? baseApiUrl.slice(0, -1) : baseApiUrl;
       const finalUrl = finalBase.endsWith("/analyze") ? finalBase : `${finalBase}/analyze`;
 
-      const response = await fetch(finalUrl, {
-        method: "POST",
-        headers: {
-          // X-API-Key removed for security: backend now uses Domain-Lock (Origin header)
-        },
-        body: formData,
-      });
-
-      if (!response.ok) {
-        let serverMsg = "Unexpected error";
+      const batchOnly = !imageFile && !trimmedName && !trimmedBarcode && !!trimmedBatch;
+      const analyzeProduct = async () => {
+        if (batchOnly) return { status: "batch_only", message: "" };
+        let response: Response;
         try {
-          const errData = await response.json();
-          serverMsg = errData.message || serverMsg;
-        } catch {
-          serverMsg = response.statusText || serverMsg;
+          response = await fetch(finalUrl, { method: "POST", body: formData });
+        } catch (err) {
+          if (trimmedBatch) return { status: "unavailable", message: "Could not reach the product lookup service." };
+          throw err;
         }
-        setErrorType("server");
-        throw new Error(`Server returned ${response.status}: ${serverMsg}`);
-      }
+        const body = await response.json().catch(() => ({}));
+        if (response.ok && body.status && body.status !== "error") return body;
+        if (body.status === "unavailable") return body;
+        const message = body.message || `Product lookup failed (HTTP ${response.status}).`;
+        if (trimmedBatch && response.status >= 500) return { status: "unavailable", message };
+        throw new Error(message);
+      };
+      const data = await analyzeProduct();
 
-      const data = await response.json();
-
-      if (data.status === "error") {
-        setLoading(false);
-        setErrorType("api");
-        setErrorMessage(data.message || "An error occurred during analysis.");
-        setShowError(true);
-        return;
-      }
-
-      // Phase 3: Save scan to local history for proactive recall alerts
-      if (data.drug_name && (data.status === "safe" || data.status === "verified_global")) {
+      if (data.drug_name && ["verified_database", "verified_barcode", "verified_global"].includes(data.status)) {
         try {
           const history = JSON.parse(localStorage.getItem("medverify_scan_history") || "[]");
           history.push({ name: data.drug_name, scannedAt: new Date().toISOString() });
-          if (history.length > 50) history.splice(0, history.length - 50);
-          localStorage.setItem("medverify_scan_history", JSON.stringify(history));
-        } catch {
-          // localStorage unavailable — fail silently
-        }
+          localStorage.setItem("medverify_scan_history", JSON.stringify(history.slice(-50)));
+        } catch { /* History is optional. */ }
       }
 
-      // Phase 4: Batch-Level Verification (runs in parallel, non-blocking)
       let batchVerification = null;
-      if (trimmedBatch) {
+      if (trimmedBatch && data.batch_number && trimmedBatch !== data.batch_number) {
+        throw new Error("The entered batch differs from the scanned lot. Check the pack and correct the batch field.");
+      }
+      const batch = trimmedBatch || data.batch_number;
+      if (batch) {
         try {
-          const finalBase = finalUrl.replace(/\/analyze$/, "");
-          const batchRes = await fetch(`${finalBase}/verify-batch`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ medicine_name: data.drug_name || trimmedName, batch_number: trimmedBatch }),
+          const response = await fetch(finalUrl.replace(/\/analyze$/, "/verify-batch"), {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ medicine_name: data.drug_name || trimmedName, batch_number: batch }),
           });
-          if (batchRes.ok) batchVerification = await batchRes.json();
+          const body = await response.json();
+          batchVerification = response.ok || body.status === "unavailable" ? body :
+            { status: "unavailable", message: body.message || `Batch lookup failed (HTTP ${response.status}).`, batch_number: batch };
         } catch {
-          // Batch check is best-effort — don't block the main result
+          batchVerification = { status: "unavailable", message: "Could not reach the batch lookup service.", batch_number: batch };
         }
       }
-
-      navigate("/results", {
-        state: {
-          status: data.status,
-          drug_name: data.drug_name,
-          composition: data.composition,
-          manufacturer: data.manufacturer,
-          usage_description: data.usage_description,
-          message: data.message,
-          community_flagged: data.community_flagged ?? false,
-          community_report_count: data.community_report_count ?? 0,
-          batchVerification,
-          evidence: data.evidence,
-          recommendation: data.recommendation,
-          traceability_id: data.traceability_id,
-        },
-      });
+      navigate("/results", { state: { ...data, batchVerification } });
     } catch (err: unknown) {
       const error = err as Error;
       const isNetworkError =
@@ -229,25 +185,26 @@ const ScanPage = () => {
         error?.message?.includes("ERR_NETWORK") ||
         error?.message?.includes("net::");
 
-      if (isNetworkError) {
+      if (isNetworkError && trimmedName && !trimmedBarcode && !trimmedBatch && !imageFile) {
         // --- HYBRID OFFLINE FALLBACK ---
         console.log("Network error detected. Switching to Offline Mode...");
-        const offlineMatch = await searchMedicineOffline(trimmedName || trimmedBarcode || "");
+        const offlineMatch = await searchMedicineOffline(trimmedName);
         
-        if (offlineMatch) {
+        if (offlineMatch?.n.toLowerCase() === trimmedName.toLowerCase()) {
           navigate("/results", {
             state: {
-              status: "verified_database",
+              status: "offline_match",
               drug_name: offlineMatch.n.toUpperCase(),
               composition: offlineMatch.c,
               manufacturer: offlineMatch.m,
-              message: "Verified Offline. This medicine matches our pre-downloaded local registry.",
+              message: "Name found in the offline catalogue. Live lookups are unavailable.",
               usage_description: offlineMatch.d || "Information restricted in offline mode.",
-              traceability_id: "OFFLINE-ID-" + Math.random().toString(36).substr(2, 6).toUpperCase(),
+              traceability_status: "Unavailable",
               evidence: {
                 medicine_identified: "Yes (Offline)",
                 database_match: "Local Registry",
-                regulatory_status: "Verified (Cached)",
+                regulatory_status: "Unavailable",
+                packaging_analysis: "Not Evaluated",
                 ocr_confidence: "N/A"
               },
               recommendation: "Always purchase from a licensed pharmacy. Connect to internet for a full AI analysis.",
@@ -262,7 +219,7 @@ const ScanPage = () => {
         
         let specificError = t("connectionError") + " (And no local match found)";
         if (dbLoading) {
-          specificError = "The Offline Safety Brain is still downloading its 300,000+ records. Please wait a moment and try again.";
+          specificError = "The offline catalogue is downloading. Please wait a moment and try again.";
         } else if (!dbReady) {
           specificError = "Offline verification is not yet ready. Please connect to the internet once to synchronize the database.";
         }
@@ -270,7 +227,7 @@ const ScanPage = () => {
         setErrorType("network");
         setErrorMessage(specificError);
       } else {
-        setErrorType("server");
+        setErrorType(isNetworkError ? "network" : "server");
         setErrorMessage(
           error?.message ||
           "Cannot connect to the MediGuard Engine. Please try again later."
@@ -285,8 +242,7 @@ const ScanPage = () => {
   const canSubmit = !!(imageFile ||
     form.medicineName.trim() ||
     form.batchNumber.trim() ||
-    form.barcode.trim() ||
-    form.manufacturer.trim());
+    form.barcode.trim());
 
   return (
     <div className="min-h-screen bg-background py-6 md:py-16">
@@ -313,26 +269,6 @@ const ScanPage = () => {
           <h2 className="font-display text-lg font-bold text-foreground text-center sm:text-xl md:text-2xl">
             {t("analyzingDetail")}
           </h2>
-          <div className="mt-5 flex flex-col items-center gap-3">
-            <div className="flex items-center gap-2 text-primary">
-              <Loader2 className="h-4 w-4 animate-spin sm:h-5 sm:w-5" />
-              <span className="text-sm font-medium animate-fade-in" key={currentStep}>
-                {t(ANALYSIS_STEPS[currentStep])}
-              </span>
-            </div>
-            <div className="mt-3 flex gap-2">
-              {ANALYSIS_STEPS.map((_, i) => (
-                <div
-                  key={i}
-                  className={`h-2 w-2 rounded-full transition-all duration-500 ${i <= currentStep ? "bg-primary scale-125" : "bg-muted-foreground/30"
-                    }`}
-                />
-              ))}
-            </div>
-          </div>
-          <p className="mt-6 max-w-xs text-center text-xs text-muted-foreground">
-            This may take 5–8 seconds. Our AI is analyzing packaging, checking databases, and verifying authenticity.
-          </p>
         </div>
       )}
 
@@ -344,7 +280,7 @@ const ScanPage = () => {
               <div className="flex items-center gap-2.5">
                 <div className={`h-2.5 w-2.5 rounded-full ${dbReady ? 'bg-primary shadow-[0_0_8px_rgba(var(--primary),0.6)]' : (dbLoading ? 'bg-amber-500 animate-pulse' : 'bg-destructive')}`} />
                 <span className="text-[11px] font-bold uppercase tracking-widest text-foreground/80">
-                  {dbReady ? 'Offline Safety Brain Active' : (dbLoading ? `Syncing Local Registry (${dbProgress}%)` : 'Offline Registry Not Ready')}
+                  {dbReady ? 'Offline catalogue ready' : (dbLoading ? `Syncing Local Registry (${dbProgress}%)` : 'Offline Registry Not Ready')}
                 </span>
               </div>
               {!dbReady && !dbLoading && (
@@ -467,7 +403,7 @@ const ScanPage = () => {
                       id="barcode"
                       placeholder="e.g. 8901234567890"
                       value={form.barcode}
-                      onChange={(e) => setForm({ ...form, barcode: e.target.value })}
+                      onChange={(e) => { setBarcodeFormat(""); setForm({ ...form, barcode: e.target.value }); }}
                       className="h-10 text-sm flex-1"
                     />
                     <Button
@@ -484,7 +420,7 @@ const ScanPage = () => {
                   {form.barcode && (
                     <p className="text-xs text-primary flex items-center gap-1 mt-0.5">
                       <span className="w-1.5 h-1.5 rounded-full bg-primary inline-block"></span>
-                      Code detected: {form.barcode}
+                      Code: {form.barcode}
                     </p>
                   )}
                 </div>
@@ -521,10 +457,6 @@ const ScanPage = () => {
               </>
             )}
           </Button>
-
-          <p className="mt-3 text-center text-xs text-muted-foreground">
-            Your data is processed securely and never stored.
-          </p>
 
           {/* Error dialog */}
           <Dialog open={showError} onOpenChange={setShowError}>

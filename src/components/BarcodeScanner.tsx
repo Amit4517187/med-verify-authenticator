@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useLanguage } from "@/contexts/LanguageContext";
 
 interface BarcodeScannerProps {
-  onDetected: (code: string) => void;
+  onDetected: (code: string, format?: string) => void;
   onClose: () => void;
 }
 
@@ -15,10 +15,11 @@ const BarcodeScanner = ({ onDetected, onClose }: BarcodeScannerProps) => {
   const { t } = useLanguage();
   const [status, setStatus] = useState<"starting" | "scanning" | "error">("starting");
   const [errorMsg, setErrorMsg] = useState("");
-  const scannerRef = useRef<Html5Qrcode | null>(null);
   const hasDetected = useRef(false);
 
   useEffect(() => {
+    hasDetected.current = false;
+    let closed = false;
     let scanner: Html5Qrcode | null = null;
 
     const startScanner = async () => {
@@ -28,6 +29,7 @@ const BarcodeScanner = ({ onDetected, onClose }: BarcodeScannerProps) => {
             Html5QrcodeSupportedFormats.EAN_13,
             Html5QrcodeSupportedFormats.EAN_8,
             Html5QrcodeSupportedFormats.QR_CODE,
+            Html5QrcodeSupportedFormats.DATA_MATRIX,
             Html5QrcodeSupportedFormats.CODE_128,
             Html5QrcodeSupportedFormats.CODE_39,
             Html5QrcodeSupportedFormats.UPC_A,
@@ -35,23 +37,24 @@ const BarcodeScanner = ({ onDetected, onClose }: BarcodeScannerProps) => {
           ],
           verbose: false,
         });
-        scannerRef.current = scanner;
+
 
         await scanner.start(
           { facingMode: "environment" }, // rear camera
-          { fps: 10, qrbox: { width: 280, height: 140 } },
-          (decodedText) => {
-            if (hasDetected.current) return;
+          { fps: 10 },
+          (decodedText, scan) => {
+            if (closed || hasDetected.current) return;
             hasDetected.current = true;
             // Haptic feedback if supported
             if (navigator.vibrate) navigator.vibrate(100);
-            onDetected(decodedText);
-            stopScanner(scanner!);
+            onDetected(decodedText, scan.result.format?.formatName);
           },
           () => { /* scan frame error — ignore */ }
         );
-        setStatus("scanning");
+        if (closed) await scanner.stop();
+        else setStatus("scanning");
       } catch (err: unknown) {
+        if (closed) return;
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.toLowerCase().includes("permission") || msg.toLowerCase().includes("denied")) {
           setErrorMsg(t("scannerPermissionDenied"));
@@ -66,19 +69,11 @@ const BarcodeScanner = ({ onDetected, onClose }: BarcodeScannerProps) => {
     const timer = setTimeout(startScanner, 150);
 
     return () => {
+      closed = true;
       clearTimeout(timer);
-      stopScanner(scanner);
+      if (scanner?.isScanning) void scanner.stop().catch(() => {});
     };
-  }, []);
-
-  const stopScanner = (scanner: Html5Qrcode | null) => {
-    scanner?.stop().catch(() => {});
-  };
-
-  const handleClose = () => {
-    stopScanner(scannerRef.current);
-    onClose();
-  };
+  }, [onDetected, t]);
 
   return (
     <div className="fixed inset-0 z-[200] flex flex-col bg-black">
@@ -89,7 +84,7 @@ const BarcodeScanner = ({ onDetected, onClose }: BarcodeScannerProps) => {
           <span className="text-white font-semibold text-sm">{t("scannerTitle")}</span>
         </div>
         <button
-          onClick={handleClose}
+          onClick={onClose}
           className="flex items-center justify-center w-9 h-9 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
           aria-label="Close scanner"
         >
@@ -112,7 +107,7 @@ const BarcodeScanner = ({ onDetected, onClose }: BarcodeScannerProps) => {
               <X className="w-7 h-7 text-destructive" />
             </div>
             <p className="text-white text-center text-sm leading-relaxed">{errorMsg}</p>
-            <Button variant="outline" onClick={handleClose} className="mt-2 text-white border-white/30">
+            <Button variant="outline" onClick={onClose} className="mt-2 text-white border-white/30">
               {t("scannerGoBack")}
             </Button>
           </div>
@@ -129,7 +124,7 @@ const BarcodeScanner = ({ onDetected, onClose }: BarcodeScannerProps) => {
         {status === "scanning" && (
           <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
             {/* Corner brackets */}
-            <div className="relative w-[280px] h-[140px]">
+            <div className="relative w-[240px] h-[240px]">
               {/* Top-left */}
               <div className="absolute top-0 left-0 w-8 h-8 border-t-2 border-l-2 border-primary rounded-tl-sm" />
               {/* Top-right */}

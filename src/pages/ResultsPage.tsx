@@ -6,9 +6,7 @@ import {
   Pill, FlaskConical, Scan, FileText, Users, CheckCircle2, Package, CalendarClock, Factory,
   Search, Building2, Star, Loader2, Download, Plus, Archive, Fingerprint
 } from "lucide-react";
-// @ts-expect-error - jspdf types
 import jsPDF from "jspdf";
-// @ts-expect-error - html2canvas types
 import html2canvas from "html2canvas";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,10 +15,10 @@ import { Separator } from "@/components/ui/separator";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { ScrollReveal } from "../components/animations/ScrollReveal";
 
-type ApiStatus = "safe" | "verified_database" | "verified_barcode" | "caution" | "danger" | "verified_global" | "unable_to_verify";
-
 interface BatchVerification {
-  status: "verified" | "recalled" | "not_found" | "error";
+  status: string;
+  drug_name?: string;
+  unavailable_sources?: string[];
   source?: string;
   batch_number?: string;
   manufacturer?: string;
@@ -32,21 +30,30 @@ interface BatchVerification {
 }
 
 interface ResultState {
-  status: 'verified_database' | 'verified_global' | 'verified_barcode' | 'caution' | 'danger' | 'unable_to_verify' | 'error';
-  drug_name: string;
+  status: string;
+  drug_name?: string;
+  drugName?: string;
+  source?: string;
+  scan_notice?: string;
+  gtin?: string;
+  batch_number?: string;
+  encoded_expiry?: string;
+  unavailable_sources?: string[];
+  traceability_status?: string;
   composition?: string;
   manufacturer?: string;
-  usage_description?: string;
+  usage_description?: string | { en: string; hi?: string };
   traceability_id?: string;
   visual_anomaly_detected?: boolean;
   message: string;
-  evidence: {
+  evidence?: {
+    medicine_identified?: string;
     database_match: string;
     regulatory_status: string;
     packaging_analysis: string;
     barcode_match: string;
     ocr_confidence?: string;
-    visual_score?: string;
+    visual_score?: number;
     print_quality?: string;
   };
   recommendation: string;
@@ -56,10 +63,12 @@ interface ResultState {
 }
 
 const ResultsPage = () => {
+  const { lang, t } = useLanguage();
   const location = useLocation();
   const state = location.state as ResultState | null;
 
   const [reported, setReported] = useState(false);
+  const [reportError, setReportError] = useState(false);
   const [reporting, setReporting] = useState(false);
 
   // Phase 5 Polish: PDF & Cabinet state
@@ -110,10 +119,10 @@ const ResultsPage = () => {
       pdf.setFontSize(8);
       pdf.setTextColor(160);
       const footerY = pdfPageHeight - 10;
-      pdf.text(`MedVerify Digital Certificate of Authentication - Generated on ${new Date().toLocaleDateString()}`, margin, footerY);
+      pdf.text(`MedVerify lookup report - Generated on ${new Date().toLocaleDateString()}`, margin, footerY);
       pdf.text(`Page 1/1`, pdfWidth - margin, footerY, { align: "right" });
       
-      pdf.save(`MedVerify_Certificate_${drugName.replace(/\s+/g, "_")}.pdf`);
+      pdf.save(`MedVerify_Report_${drugName.replace(/\s+/g, "_")}.pdf`);
     } catch (err) {
       console.error("PDF generation failed", err);
     } finally {
@@ -129,9 +138,10 @@ const ResultsPage = () => {
         name: drugName,
         composition,
         addedAt: new Date().toISOString(),
+        expirySource: batchVerification?.expiry_date ? "batch_registry" : null,
         expiryDate: batchVerification?.expiry_date && batchVerification.expiry_date !== "N/A" 
             ? batchVerification.expiry_date 
-            : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] // Default +1 yr
+            : null
       };
       cabinet.push(newMed);
       localStorage.setItem("medverify_cabinet", JSON.stringify(cabinet));
@@ -144,23 +154,26 @@ const ResultsPage = () => {
   // Phase 5: Verified Pharmacy Search State
   const [showPharmacySearch, setShowPharmacySearch] = useState(false);
   const [pincode, setPincode] = useState("");
-  const [pharmacies, setPharmacies] = useState<unknown[]>([]);
+  const [pharmacies, setPharmacies] = useState<{ pharmacy_name: string; license_number: string; address: string; pincode: string; rating?: number }[]>([]);
   const [loadingPharmacies, setLoadingPharmacies] = useState(false);
   const [pharmacySearched, setPharmacySearched] = useState(false);
+
+  const [pharmacyError, setPharmacyError] = useState(false);
 
   const fetchPharmacies = async () => {
     setLoadingPharmacies(true);
     setPharmacySearched(true);
+    setPharmacyError(false);
+    setPharmacies([]);
     try {
       const API_URL = import.meta.env.VITE_API_URL || "";
       const base = API_URL.replace(/\/analyze$/, "");
       const res = await fetch(`${base}/verified-pharmacies?pincode=${pincode}`);
-      if (res.ok) {
-        const data = await res.json();
-        setPharmacies(data.pharmacies || []);
-      }
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      setPharmacies(data.pharmacies || []);
     } catch {
-      // Fail silently, show empty list
+      setPharmacyError(true);
     } finally {
       setLoadingPharmacies(false);
     }
@@ -175,18 +188,21 @@ const ResultsPage = () => {
     manufacturer, 
     usage_description, 
     traceability_id, 
-    visual_anomaly_detected, 
     message, 
     community_flagged: communityFlagged, 
     community_report_count: communityReportCount, 
     batchVerification 
   } = state;
 
-  const drugName = drug_name || stateDrugName || (composition ? composition.split(' ')[0] : "Unknown Medicine");
-  const { lang, t } = useLanguage();
+  const drugName = drug_name || stateDrugName || batchVerification?.drug_name || "";
+  const batchLabels: Record<string, string> = {
+    verified: "Batch registry match", recalled: "Recalled batch", caution: "Lab failure alert", alert: "Medical alert",
+    possible_recall: "Possible recall", not_found: "Batch not found", unavailable: "Batch lookup unavailable",
+    error: "Batch lookup failed", ambiguous: "Multiple batch matches",
+  };
 
   const getTranslatedValue = (val: string) => {
-    const map: Record<string, any> = {
+    const map: Record<string, Parameters<typeof t>[0]> = {
       "Yes": "evidenceYes",
       "No": "evidenceNo",
       "MedVerify Registry": "evidenceMedverifyRegistry",
@@ -195,7 +211,6 @@ const ResultsPage = () => {
       "Recalled/Banned": "evidenceRecalledBanned",
       "Safe": "evidenceSafe",
       "Flagged": "evidenceFlagged",
-      "Low Risk": "evidenceLowRisk",
       "Matches": "evidenceMatches",
       "Not Provided": "evidenceNotProvided",
       "Invalid": "evidenceInvalid",
@@ -208,12 +223,11 @@ const ResultsPage = () => {
       "Packaging appears suspicious. Verify with a pharmacist.": "recSuspicious",
       "Medicine recognized globally, but always buy from a licensed Indian pharmacy.": "recGlobal"
     };
-    return map[val] ? t(map[val]) : val;
+    return map[val] ? t(map[val]) : val || "Not Evaluated";
   };
 
-  const displayUsageDesc = typeof usage_description === 'object' && usage_description !== null 
-    ? usage_description[lang] 
-    : usage_description;
+  const displayUsageDesc = typeof usage_description === "string" ? usage_description :
+    usage_description?.[lang] || usage_description?.en;
 
   if (status === "error") {
     return (
@@ -323,23 +337,22 @@ const ResultsPage = () => {
     },
   };
 
-  // Bulletproof safety net: fallback to database match style if unknown status
-  const config = configMap[status] || configMap.verified_database;
-
-  const threatColorClass =
-    status === "verified_database" || status === "verified_barcode" || status === "verified_global"
-      ? "text-primary"
-      : status === "caution"
-      ? "text-warning"
-      : status === "unable_to_verify"
-      ? "text-slate-400"
-      : "text-destructive";
+  const batchAlert = ["recalled", "caution", "alert", "possible_recall"].includes(batchVerification?.status);
+  const labels: Record<string, string> = {
+    offline_match: lang === "hi" ? "ऑफ़लाइन सूची में नाम मिला" : "Offline catalogue match",
+    unavailable: lang === "hi" ? "जाँच उपलब्ध नहीं है" : "Lookup unavailable",
+    not_found: lang === "hi" ? "बारकोड नहीं मिला" : "Barcode not found",
+    batch_only: batchLabels[batchVerification?.status] || "Batch lookup",
+  };
+  const alertStyle = batchVerification?.status === "recalled" || status === "danger" ? "danger" : "caution";
+  const config = configMap[batchAlert ? alertStyle : status] || configMap.unable_to_verify;
+  const title = batchAlert && status !== "danger" ? batchLabels[batchVerification.status] : labels[status] || config.title;
 
   return (
     <div className="min-h-screen bg-background py-6 md:py-16">
       <div className="container mx-auto max-w-2xl px-4">
         <p className="text-center text-xs font-semibold uppercase tracking-widest text-muted-foreground sm:text-sm">
-          {t("verificationComplete")}
+          {t("results")}
         </p>
 
         {/* Main result card */}
@@ -355,13 +368,20 @@ const ResultsPage = () => {
               </div>
               <div className="text-center">
                 <h1 className={`font-display text-2xl font-extrabold sm:text-3xl ${config.textClass}`}>
-                  {config.title}
+                  {title}
                 </h1>
                 <p className="mt-2 text-sm font-medium text-muted-foreground">{drugName}</p>
               </div>
             </div>
             <CardContent className="px-4 py-4 sm:p-6">
-              <p className="text-center text-sm text-muted-foreground">{config.desc}</p>
+              {state.unavailable_sources?.length > 0 && <p>Unavailable: {state.unavailable_sources.join(", ")}</p>}
+              {state.scan_notice && <p>{state.scan_notice}</p>}
+              {state.gtin && <p>GTIN: {state.gtin}</p>}
+              {state.batch_number && <p>Scanned lot: {state.batch_number}</p>}
+              {state.encoded_expiry && <p>Scanned expiry (YYMMDD): {state.encoded_expiry}</p>}
+              {state.source && <p>Source: {state.source}</p>}
+              {state.traceability_status && <p>Ledger: {traceability_id || state.traceability_status}</p>}
+              <p className="text-center text-sm text-muted-foreground">{message || batchVerification?.message || config.desc}</p>
             </CardContent>
           </Card>
         </ScrollReveal>
@@ -382,7 +402,7 @@ const ResultsPage = () => {
         )}
 
         {/* Analysis data */}
-        <ScrollReveal delay={0.2} duration={0.6}>
+        {status !== "batch_only" && <ScrollReveal delay={0.2} duration={0.6}>
           <Card className="mt-5 border-border/60 shadow-sm">
             <CardHeader className="px-4 pb-2 pt-4 sm:px-6 sm:pt-6">
               <CardTitle className="font-display text-base sm:text-lg">{t("aboutThisMedicine")}</CardTitle>
@@ -442,11 +462,11 @@ const ResultsPage = () => {
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-xs font-medium text-muted-foreground">{t("whatShouldIDo")}</p>
-                  <p className={`mt-0.5 text-sm font-bold ${threatColorClass}`}>
-                    {config.safetyLabel}
+                  <p className={`mt-0.5 text-sm font-bold ${config.textClass}`}>
+                    {batchAlert ? batchLabels[batchVerification.status] : config.safetyLabel}
                   </p>
                   <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
-                    {config.actionMessage}
+                    {batchAlert ? batchVerification.message : config.actionMessage}
                   </p>
                 </div>
               </div>
@@ -461,8 +481,9 @@ const ResultsPage = () => {
                       <FileText className="h-4 w-4 text-primary" />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div 
-                        className="flex items-center justify-between cursor-pointer group select-none"
+                      <button type="button"
+                        aria-expanded={showEvidence}
+                        className="w-full flex items-center justify-between cursor-pointer group select-none"
                         onClick={() => setShowEvidence(!showEvidence)}
                       >
                         <p className="text-xs font-medium text-muted-foreground group-hover:text-primary transition-colors">{t("evidenceBreakdown")}</p>
@@ -472,7 +493,7 @@ const ResultsPage = () => {
                           </span>
                           <ChevronRight className={`h-3 w-3 text-primary transition-transform duration-200 ${showEvidence ? "rotate-90" : ""}`} />
                         </div>
-                      </div>
+                      </button>
                       
                       {showEvidence && (
                         <ul className="mt-2 space-y-1.5 text-sm text-foreground bg-muted/30 p-2.5 rounded-md border border-border/50 animate-in fade-in slide-in-from-top-1 duration-200">
@@ -500,6 +521,7 @@ const ResultsPage = () => {
                             <span className="text-muted-foreground text-xs">{t("ocrConfidence")}</span>
                             <span className="font-semibold text-xs">{getTranslatedValue(state.evidence.ocr_confidence)}</span>
                           </li>
+                          {typeof state.evidence.visual_score === "number" && <li>Raw model output: {state.evidence.visual_score}</li>}
                         </ul>
                       )}
                     </div>
@@ -529,10 +551,10 @@ const ResultsPage = () => {
               )}
             </CardContent>
           </Card>
-        </ScrollReveal>
+        </ScrollReveal>}
 
         {/* Phase 4: Batch Verification Card */}
-        {batchVerification && batchVerification.status !== "error" && (
+        {batchVerification && (
           <ScrollReveal delay={0.35}>
             <Card className={`mt-4 border-2 ${
               batchVerification.status === "recalled"
@@ -553,13 +575,14 @@ const ResultsPage = () => {
                     batchVerification.status === "verified"  ? "bg-primary text-primary-foreground" :
                     "bg-muted text-muted-foreground"
                   }`}>
-                    {batchVerification.status === "recalled" ? "⛔ RECALLED" :
-                     batchVerification.status === "verified"  ? "✅ VERIFIED"  : "⚠️ NOT FOUND"}
+                    {batchLabels[batchVerification.status] || "Batch outcome unknown"}
                   </span>
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-3 pt-0">
                 <p className="text-xs text-muted-foreground leading-relaxed">{batchVerification.message}</p>
+                {batchVerification.unavailable_sources?.length > 0 && <p>Unavailable: {batchVerification.unavailable_sources.join(", ")}</p>}
+                {batchVerification.drug_name && <p>{batchVerification.drug_name}</p>}
                 <Separator />
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   {batchVerification.batch_number && (
@@ -656,7 +679,7 @@ const ResultsPage = () => {
               </Button>
             </Link>
             <div className="grid grid-cols-1 gap-3 xs:grid-cols-2">
-              {status !== "safe" && status !== "verified_global" && (
+              {drugName && status !== "safe" && status !== "verified_global" && (
                 <Button
                   variant="destructive"
                   size="lg"
@@ -667,7 +690,8 @@ const ResultsPage = () => {
                     try {
                       const API_URL = import.meta.env.VITE_API_URL || "";
                       const base = API_URL.replace(/\/analyze$/, "");
-                      await fetch(`${base}/report`, {
+                      setReportError(false);
+                      const response = await fetch(`${base}/report`, {
                         method: "POST",
                         headers: {
                           "Content-Type": "application/json",
@@ -675,9 +699,10 @@ const ResultsPage = () => {
                         },
                         body: JSON.stringify({ medicine_name: drugName }),
                       });
+                      if (!response.ok) throw new Error();
                       setReported(true);
                     } catch {
-                      // fail silently — report best-effort
+                      setReportError(true);
                     } finally {
                       setReporting(false);
                     }
@@ -691,7 +716,8 @@ const ResultsPage = () => {
                 </Button>
               )}
               
-              {(status === "safe" || status === "verified_global" || status === "verified_database" || status === "verified_barcode") && (
+              {reportError && <p role="alert">Report could not be submitted.</p>}
+              {!batchAlert && (status === "verified_global" || status === "verified_database" || status === "verified_barcode") && (
                 <>
                   <Button
                     variant="outline"
@@ -716,7 +742,7 @@ const ResultsPage = () => {
                     {downloadingPDF ? (
                       <><Loader2 className="h-4 w-4 shrink-0 animate-spin" /> ...</>
                     ) : (
-                      <><Download className="h-4 w-4 shrink-0" /> Get Certificate</>
+                      <><Download className="h-4 w-4 shrink-0" /> Download lookup report</>
                     )}
                   </Button>
                 </>
@@ -760,7 +786,8 @@ const ResultsPage = () => {
                     </Button>
                   </div>
 
-                  {pharmacySearched && !loadingPharmacies && pharmacies.length === 0 && (
+                  {pharmacyError && <p role="alert">Pharmacy lookup unavailable.</p>}
+                  {pharmacySearched && !pharmacyError && !loadingPharmacies && pharmacies.length === 0 && (
                     <div className="text-center py-6 bg-white/50 rounded-xl border border-dashed border-border/50">
                       <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 mx-auto mb-3">
                         <MapPin className="h-6 w-6 text-slate-400" />
