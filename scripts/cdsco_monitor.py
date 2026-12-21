@@ -115,29 +115,61 @@ def validate_cdsco_url(url: str) -> str:
     return url
 
 
+def validate_relay_url(relay_url: str) -> str:
+    """Ensure configured relay URL is HTTPS (or localhost for local testing)."""
+    parsed = urlparse(relay_url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() == "https":
+        return relay_url
+    if parsed.scheme.lower() == "http" and host in {"127.0.0.1", "localhost"}:
+        return relay_url
+    raise ValueError(f"Unapproved CDSCO_RELAY_URL (must be https): {relay_url}")
+
+
 def safe_get(
     session: requests.Session,
     url: str,
     timeout: int = REQUEST_TIMEOUT_SEC,
     max_bytes: int = MAX_DOWNLOAD_BYTES,
 ) -> requests.Response:
-    """Perform HTTPS GET with host validation on initial URL and all redirects."""
+    """Perform HTTPS GET (directly or via authenticated regional relay) with host validation."""
     encoded = encode_url_path(url)
     validate_cdsco_url(encoded)
 
-    resp = session.get(
-        encoded,
-        headers=HEADERS,
-        timeout=timeout,
-        verify=True,
-        allow_redirects=True,
-        stream=True,
-    )
-    # Validate final URL and any intermediate redirect targets
-    for hist in resp.history:
-        validate_cdsco_url(hist.url)
-    validate_cdsco_url(resp.url)
-    resp.raise_for_status()
+    relay_url = os.getenv("CDSCO_RELAY_URL", "").strip()
+    if relay_url:
+        validate_relay_url(relay_url)
+        req_headers = dict(HEADERS)
+        relay_secret = os.getenv("CDSCO_RELAY_SECRET", "").strip()
+        if relay_secret:
+            req_headers["x-relay-secret"] = relay_secret
+        resp = session.get(
+            relay_url,
+            params={"url": encoded},
+            headers=req_headers,
+            timeout=timeout,
+            verify=True,
+            allow_redirects=False,
+            stream=True,
+        )
+        resp.raise_for_status()
+        final_target = resp.headers.get("X-Final-Url") or resp.headers.get("x-final-url") or encoded
+        validate_cdsco_url(final_target)
+        resp.url = final_target
+    else:
+        resp = session.get(
+            encoded,
+            headers=HEADERS,
+            timeout=timeout,
+            verify=True,
+            allow_redirects=True,
+            stream=True,
+        )
+        # Validate final URL and any intermediate redirect targets
+        for hist in resp.history:
+            validate_cdsco_url(hist.url)
+        validate_cdsco_url(resp.url)
+        resp.raise_for_status()
 
     content_length = resp.headers.get("Content-Length")
     if content_length and int(content_length) > max_bytes:

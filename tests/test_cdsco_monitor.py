@@ -328,3 +328,38 @@ def test_discovery_verifies_one_sample_per_source_and_keeps_manual_review_separa
     assert rc == 0
     assert "samples_verified=2 failures=0" in out
     assert "pdf_verified=True review_status=needs_manual_review_scanned" in out
+
+
+def test_relay_mode_sends_secret_and_validates_final_url(monkeypatch):
+    monkeypatch.setenv("CDSCO_RELAY_URL", "https://medverify.vercel.app/api/cdsco-fetch")
+    monkeypatch.setenv("CDSCO_RELAY_SECRET", "top-secret")
+
+    session = MagicMock()
+    target = "https://www.cdsco.gov.in/opencms/opencms/en/Drugs/FDC/"
+    session.get.return_value = _make_response(
+        "https://medverify.vercel.app/api/cdsco-fetch",
+        content=b"<html><table></table></html>",
+        headers={"X-Final-Url": target},
+    )
+
+    resp = cm.safe_get(session, target)
+    assert resp.url == target
+    call_kwargs = session.get.call_args.kwargs
+    assert call_kwargs["params"] == {"url": target}
+    assert call_kwargs["headers"]["x-relay-secret"] == "top-secret"
+
+
+def test_relay_mode_rejects_unapproved_final_url_and_bad_relay_scheme(monkeypatch):
+    monkeypatch.setenv("CDSCO_RELAY_URL", "http://evil.example.com/relay")
+    with pytest.raises(ValueError, match="Unapproved CDSCO_RELAY_URL"):
+        cm.safe_get(MagicMock(), "https://www.cdsco.gov.in/a.pdf")
+
+    monkeypatch.setenv("CDSCO_RELAY_URL", "https://medverify.vercel.app/api/cdsco-fetch")
+    session = MagicMock()
+    session.get.return_value = _make_response(
+        "https://medverify.vercel.app/api/cdsco-fetch",
+        content=b"%PDF-1.4",
+        headers={"X-Final-Url": "https://evil.example.com/bad.pdf"},
+    )
+    with pytest.raises(ValueError, match="Unapproved host"):
+        cm.safe_get(session, "https://www.cdsco.gov.in/a.pdf")
