@@ -1,0 +1,49 @@
+name: BigQuery Table Immortality
+
+on:
+  schedule:
+    - cron: '0 19 * * 0'   # Weekly on Sunday 19:00 UTC (00:30 IST)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extend-expiry:
+    name: Extend BigQuery Sandbox Table Expiry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --quiet \
+            google-cloud-bigquery \
+            google-auth \
+            python-dotenv
+
+      - name: Run DB Immortality Protocol
+        env:
+          GCP_JSON_KEY: ${{ secrets.GCP_JSON_KEY }}
+          BIGQUERY_PROJECT: ${{ secrets.BIGQUERY_PROJECT }}
+        run: |
+          set -o pipefail
+          LOG_FILE=$(mktemp)
+          python3 scripts/db_immortality.py 2>&1 | tee "$LOG_FILE"
+          if grep -qE "Missing GCP_JSON_KEY|Failed to extend|Fatal error" "$LOG_FILE"; then
+            echo "DB Immortality reported an error."
+            exit 1
+          fi
+          if ! grep -q "Immortality protocol complete:" "$LOG_FILE"; then
+            echo "DB Immortality did not complete."
+            exit 1
+          fi
