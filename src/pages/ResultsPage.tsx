@@ -20,6 +20,7 @@ interface BatchVerification {
   drug_name?: string;
   unavailable_sources?: string[];
   source?: string;
+  source_url?: string;
   batch_number?: string;
   manufacturer?: string;
   manufacture_date?: string;
@@ -35,6 +36,11 @@ interface ResultState {
   drugName?: string;
   source?: string;
   scan_notice?: string;
+  labeler?: string;
+  label_url?: string;
+  source_url?: string;
+  candidate_name?: string;
+  barcode_status?: string;
   printed_details?: Record<string, string>;
   gtin?: string;
   batch_number?: string;
@@ -340,6 +346,8 @@ const ResultsPage = () => {
 
   const batchAlert = ["recalled", "caution", "alert", "possible_recall"].includes(batchVerification?.status);
   const labels: Record<string, string> = {
+    published_reference: "Historical product reference",
+    label_link: "Medicine information QR",
     offline_match: lang === "hi" ? "ऑफ़लाइन सूची में नाम मिला" : "Offline catalogue match",
     unavailable: lang === "hi" ? "जाँच उपलब्ध नहीं है" : "Lookup unavailable",
     not_found: lang === "hi" ? "बारकोड नहीं मिला" : "Barcode not found",
@@ -347,7 +355,8 @@ const ResultsPage = () => {
   };
   const alertStyle = batchVerification?.status === "recalled" || status === "danger" ? "danger" : "caution";
   const config = configMap[batchAlert ? alertStyle : status] || configMap.unable_to_verify;
-  const title = batchAlert && status !== "danger" ? batchLabels[batchVerification.status] : labels[status] || config.title;
+  const title = batchAlert && status !== "danger" ? batchLabels[batchVerification.status] :
+    state.source === "NIH DailyMed" ? "Published medicine label matched" : labels[status] || config.title;
 
   return (
     <div className="min-h-screen bg-background py-6 md:py-16">
@@ -389,6 +398,17 @@ const ResultsPage = () => {
               {state.batch_number && <p>Scanned lot: {state.batch_number}</p>}
               {state.encoded_expiry && <p>Scanned expiry (YYMMDD): {state.encoded_expiry}</p>}
               {state.source && <p>Source: {state.source}</p>}
+              {state.labeler && <p>Published company: {state.labeler}</p>}
+              {state.source_url?.startsWith("https://delhihighcourt.nic.in/") && (
+                <a className="underline text-primary" href={state.source_url} target="_blank" rel="noreferrer">View historical product reference</a>
+              )}
+              {state.label_url && (state.label_url.startsWith("https://labeling.pfizer.com/") || state.label_url.startsWith("https://di.akums.in/")) && (
+                <p><a className="underline text-primary" href={state.label_url} target="_blank" rel="noreferrer">Open manufacturer information leaflet</a></p>
+              )}
+              {state.candidate_name && <p>Possible name: {state.candidate_name}</p>}
+              {state.gtin && (status === "not_found" || status === "unavailable" || state.barcode_status === "not_found" || state.barcode_status === "unavailable") && (
+                <p><a className="underline text-primary" href="https://www.gs1india.org/services/smart-consumer" target="_blank" rel="noreferrer">Check this GTIN using GS1 India's free consumer service</a></p>
+              )}
               {state.traceability_status && <p>Ledger: {traceability_id || state.traceability_status}</p>}
               <p className="text-center text-sm text-muted-foreground">{message || batchVerification?.message || config.desc}</p>
             </CardContent>
@@ -633,6 +653,12 @@ const ResultsPage = () => {
                       <p className="text-xs font-semibold text-foreground">{batchVerification.distribution_states}</p>
                     </div>
                   </div>
+                )}
+                {batchVerification.source_url && (batchVerification.source_url.startsWith("https://cdsco.gov.in/") || batchVerification.source_url.startsWith("https://cdscoonline.gov.in/")) && (
+                  <a href={batchVerification.source_url} target="_blank" rel="noreferrer" className="text-xs text-primary underline">View official CDSCO alert</a>
+                )}
+                {["unavailable", "not_found"].includes(batchVerification.status) && (
+                  <a href="https://cdscoonline.gov.in/CDSCO/viewPublicNSQDrug" target="_blank" rel="noreferrer" className="text-xs text-primary underline">Search public CDSCO alerts</a>
                 )}
                 {batchVerification.source && (
                   <p className="text-[10px] text-muted-foreground text-right">Source: {batchVerification.source}</p>
