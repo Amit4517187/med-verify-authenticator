@@ -34,7 +34,8 @@ interface ResultState {
   status: string;
   search_name?: string;
   verificationUrl?: string;
-  candidates?: { name: string; composition: string; manufacturer: string }[];
+  usageUrl?: string;
+  candidates?: { name: string; composition: string; manufacturer: string; therapeutic_class?: string }[];
   drug_name?: string;
   drugName?: string;
   source?: string;
@@ -51,12 +52,15 @@ interface ResultState {
   unavailable_sources?: string[];
   traceability_status?: string;
   composition?: string;
+  therapeutic_class?: string;
   manufacturer?: string;
   usage_description?: string | { en: string; hi?: string };
   usage_source?: string;
   usage_source_url?: string;
+  usage_sources?: { name: string; url: string }[];
   usage_method?: string;
   usage_language?: string;
+  usage_pending?: boolean;
   traceability_id?: string;
   visual_anomaly_detected?: boolean;
   message: string;
@@ -111,6 +115,22 @@ const ResultsPage = () => {
         setLiveError(result.message || "Live sources could not confirm the local match.");
         return;
       }
+      const identityText = (value?: string) => value?.toLowerCase().replace(/\s+/g, "");
+      const sameIdentity = result.drug_name && identityText(result.drug_name) === identityText(state.drug_name)
+        && identityText(result.composition) === identityText(state.composition);
+      if (sameIdentity) {
+        result.therapeutic_class ||= state.therapeutic_class;
+        if (!result.usage_description && state.usage_description && state.usage_source) {
+          result.usage_description = state.usage_description;
+          result.usage_source = state.usage_source;
+          result.usage_source_url = state.usage_source_url;
+          result.usage_sources = state.usage_sources;
+          result.usage_method = state.usage_method;
+          result.usage_language = state.usage_language;
+          result.usage_pending = state.usage_pending;
+        }
+      }
+      result.usageUrl = state.verificationUrl;
       navigate("/results", { replace: true, state: result });
     }).catch(error => {
       if (active) setLiveError(error instanceof Error ? error.message : "Live verification unavailable.");
@@ -118,7 +138,7 @@ const ResultsPage = () => {
     return () => { active = false; };
   }, [state, liveName, location.key, liveRetry, lang, navigate]);
 
-  const [usageInfo, setUsageInfo] = useState<{ key?: string; description?: string; source?: string; url?: string; method?: string; loading?: boolean; error?: string }>({});
+  const [usageInfo, setUsageInfo] = useState<{ key?: string; description?: string; source?: string; url?: string; sources?: { name: string; url: string }[]; method?: string; loading?: boolean; error?: string }>({});
   const usageName = state?.drug_name || state?.drugName;
   const usageComposition = state?.composition;
   const canShowUsage = !!usageName && !!usageComposition && ["catalogue_match", "verified_database", "verified_barcode", "verified_global", "published_reference", "offline_match"].includes(state?.status);
@@ -126,28 +146,30 @@ const ResultsPage = () => {
     state?.usage_description?.[lang] || state?.usage_description?.en;
   const usageKey = JSON.stringify([usageName, usageComposition, lang]);
   const currentUsage = usageInfo.key === usageKey ? usageInfo : {};
-  const hasInlineUsage = (!state?.usage_language || state.usage_language === lang) && !!inlineUsage && !["unknown", "medicine", "information not available.", "used for patient health management.", "information restricted in offline mode."].includes(inlineUsage.trim().toLowerCase());
+  const hasInlineUsage = (!state?.usage_language || state.usage_language === lang || state.usage_pending) && !!inlineUsage && !!(state?.usage_source || state?.usage_sources?.length) && !["unknown", "medicine", "information not available.", "used for patient health management.", "information restricted in offline mode."].includes(inlineUsage.trim().toLowerCase());
+  const inlineComplete = hasInlineUsage && !state?.usage_pending;
+  const preferInlineUsage = hasInlineUsage && (inlineComplete || !currentUsage.description);
+  let usageBase = (state?.usageUrl || state?.verificationUrl || import.meta.env.VITE_API_URL || "").trim();
+  if (usageBase.includes("huggingface.co/spaces/")) {
+    const parts = usageBase.split("huggingface.co/spaces/")[1].split("/");
+    if (parts.length >= 2) usageBase = `https://${parts[0].toLowerCase()}-${parts[1].toLowerCase()}.hf.space`;
+  }
+  usageBase = usageBase.replace(/\/$/, "").replace(/\/analyze$/, "");
   useEffect(() => {
-    if (!canShowUsage || hasInlineUsage) {
+    if (!canShowUsage || inlineComplete) {
       setUsageInfo({});
       return;
     }
     const controller = new AbortController();
     setUsageInfo({ key: usageKey, loading: true });
-    let base = (state?.verificationUrl || import.meta.env.VITE_API_URL || "").trim();
-    if (base.includes("huggingface.co/spaces/")) {
-      const parts = base.split("huggingface.co/spaces/")[1].split("/");
-      if (parts.length >= 2) base = `https://${parts[0].toLowerCase()}-${parts[1].toLowerCase()}.hf.space`;
-    }
-    base = base.replace(/\/$/, "").replace(/\/analyze$/, "");
-    fetch(`${base}/medicine-usage`, {
+    fetch(`${usageBase}/medicine-usage`, {
       method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({ medicineName: usageName, composition: usageComposition, lang }),
     }).then(async response => {
       const data = await response.json();
       if (controller.signal.aborted) return;
-      if (response.ok && data.status === "available" && data.usage_description) {
-        setUsageInfo({ key: usageKey, description: data.usage_description, source: data.usage_source, url: data.usage_source_url, method: data.usage_method });
+      if (response.ok && data.status === "available" && data.usage_description && (data.usage_source || data.usage_sources?.length)) {
+        setUsageInfo({ key: usageKey, description: data.usage_description, source: data.usage_source, url: data.usage_source_url, sources: data.usage_sources, method: data.usage_method });
       } else {
         setUsageInfo({ key: usageKey, error: data.message || "Medicine usage information is unavailable." });
       }
@@ -155,7 +177,7 @@ const ResultsPage = () => {
       if (!controller.signal.aborted) setUsageInfo({ key: usageKey, error: "Medicine usage information is temporarily unavailable." });
     });
     return () => controller.abort();
-  }, [canShowUsage, hasInlineUsage, usageName, usageComposition, lang, usageKey, state?.verificationUrl]);
+  }, [canShowUsage, inlineComplete, usageName, usageComposition, lang, usageKey, usageBase]);
 
   const [reported, setReported] = useState(false);
   const [reportError, setReportError] = useState(false);
@@ -286,7 +308,7 @@ const ResultsPage = () => {
   const selectMedicine = (candidate: NonNullable<ResultState["candidates"]>[number]) => {
     navigate("/results", { replace: true, state: {
       ...state, status: "catalogue_match", drug_name: candidate.name,
-      composition: candidate.composition, manufacturer: candidate.manufacturer,
+      composition: candidate.composition, manufacturer: candidate.manufacturer, therapeutic_class: candidate.therapeutic_class,
       candidates: undefined, search_name: candidate.name,
       message: "Medicine name matched the local catalogue.",
       evidence: { ...state.evidence, medicine_identified: "Name match" },
@@ -325,10 +347,11 @@ const ResultsPage = () => {
     return map[val] ? t(map[val]) : val || "Not Evaluated";
   };
 
-  const displayUsageDesc = hasInlineUsage ? inlineUsage : currentUsage.description;
-  const usageSource = hasInlineUsage ? state.usage_source : currentUsage.source;
-  const usageSourceUrl = hasInlineUsage ? state.usage_source_url : currentUsage.url;
-  const usageMethod = hasInlineUsage ? state.usage_method : currentUsage.method;
+  const displayUsageDesc = preferInlineUsage ? inlineUsage : currentUsage.description;
+  const usageSource = preferInlineUsage ? state.usage_source : currentUsage.source;
+  const usageSourceUrl = preferInlineUsage ? state.usage_source_url : currentUsage.url;
+  const usageMethod = preferInlineUsage ? state.usage_method : currentUsage.method;
+  const usageSources = preferInlineUsage ? state.usage_sources : currentUsage.sources;
 
   if (status === "error") {
     return (
@@ -595,12 +618,25 @@ const ResultsPage = () => {
                   >
                     {composition}
                   </p>
+                  {state.therapeutic_class && (
+                    <p className="mt-1 text-xs text-muted-foreground">Therapeutic class (catalogue): {state.therapeutic_class}</p>
+                  )}
                   {canShowUsage && (
                     <div className="mt-2 rounded-md bg-muted/50 p-2.5 border border-border/50">
                       <p className="text-xs font-semibold text-primary mb-0.5 mt-0">{t("whatUsedFor")}</p>
                       <p className="text-xs text-muted-foreground leading-relaxed" aria-live="polite">
                         {displayUsageDesc || ((!currentUsage.key || currentUsage.loading) ? "Looking up published medicine information…" : currentUsage.error || "Medicine usage information is unavailable.")}
                       </p>
+                      {state.usage_pending && currentUsage.loading && (
+                        <p className="mt-1 text-[11px] text-muted-foreground" role="status">Checking for information about the complete formulation…</p>
+                      )}
+                      {!!usageSources?.length && (
+                        <ul className="mt-1 space-y-1 text-[11px] text-muted-foreground">
+                          {usageSources.filter(source => source.url.startsWith("https://")).map(source => (
+                            <li key={source.url}><a className="underline" href={source.url} target="_blank" rel="noreferrer">{source.name} label</a></li>
+                          ))}
+                        </ul>
+                      )}
                       {usageSource && (
                         <p className="mt-1 text-[11px] text-muted-foreground">
                           {usageSourceUrl?.startsWith("https://") ? (

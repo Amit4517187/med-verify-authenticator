@@ -64,6 +64,32 @@ describe("lookup results", () => {
     expect(screen.getByRole("link", { name: "Product information" })).toBeInTheDocument();
   });
 
+  it("shows separate ingredient label sources and catalogue classification", () => {
+    renderResult({ status: "catalogue_match", drug_name: "Example Tablet", composition: "A + B",
+      therapeutic_class: "antibiotic", usage_description: "Ingredient information only; combined uses unconfirmed.",
+      usage_source: "Individual oral medicine labels (DailyMed)",
+      usage_sources: [{ name: "Ingredient A", url: "https://dailymed.nlm.nih.gov/example" }] });
+    expect(screen.getByText("Therapeutic class (catalogue): antibiotic")).toBeInTheDocument();
+    expect(screen.getByText(/combined uses unconfirmed/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Ingredient A label" })).toBeInTheDocument();
+  });
+
+  it("shows an ingredient preview while looking up the full formulation", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>(resolve => { finish = resolve; })));
+    try {
+      renderResult({ status: "catalogue_match", drug_name: "Example Tablet", composition: "A + B",
+        usage_description: "Ingredient information only.", usage_source: "DailyMed", usage_pending: true });
+      expect(screen.getByText("Ingredient information only.")).toBeInTheDocument();
+      finish(new Response(JSON.stringify({ status: "available", usage_description: "Full formulation indication.",
+        usage_source: "Published label", usage_source_url: "https://dailymed.nlm.nih.gov/example" })));
+      expect(await screen.findByText("Full formulation indication.")).toBeInTheDocument();
+      expect(screen.queryByText("Ingredient information only.")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("loads sourced uses without delaying the medicine identity result", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: "available",
       usage_description: "Relieves minor pain.", usage_source: "Published label",
