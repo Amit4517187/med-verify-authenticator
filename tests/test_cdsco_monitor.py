@@ -94,6 +94,44 @@ def test_unapproved_redirect_rejected():
         cm.safe_get(session, "https://www.cdsco.gov.in/a.pdf")
 
 
+def test_direct_mode_rejects_redirect_before_following(monkeypatch):
+    monkeypatch.delenv("CDSCO_RELAY_URL", raising=False)
+    session = MagicMock()
+    session.get.return_value = _make_response(
+        "https://www.cdsco.gov.in/start",
+        status_code=302,
+        headers={"Location": "http://169.254.169.254/latest/meta-data/"},
+    )
+    with pytest.raises(ValueError, match="Unapproved URL scheme"):
+        cm.safe_get(session, "https://www.cdsco.gov.in/start")
+    assert session.get.call_count == 1
+    assert session.get.call_args.kwargs["allow_redirects"] is False
+
+
+def test_relay_error_redacts_secret_relay_url(monkeypatch):
+    monkeypatch.setenv("CDSCO_RELAY_URL", "https://secret-relay.example.com/api/hidden-endpoint")
+    session = MagicMock()
+    session.get.side_effect = cm.requests.exceptions.ConnectionError(
+        "HTTPSConnectionPool(host='secret-relay.example.com', port=443): Max retries exceeded with /api/hidden-endpoint"
+    )
+    with pytest.raises(cm.requests.RequestException) as exc_info:
+        cm.safe_get(session, "https://www.cdsco.gov.in/a.pdf")
+    msg = str(exc_info.value)
+    assert "secret-relay.example.com" not in msg
+    assert "/api/hidden-endpoint" not in msg
+
+
+def test_pdf_page_limit_enforced(monkeypatch):
+    import pdfplumber
+    fake_pdf = MagicMock()
+    fake_pdf.pages = [MagicMock()] * (cm.MAX_PDF_PAGES + 1)
+    ctx = MagicMock()
+    ctx.__enter__.return_value = fake_pdf
+    monkeypatch.setattr(pdfplumber, "open", lambda *_a, **_kw: ctx)
+    with pytest.raises(ValueError, match="max page limit"):
+        cm.extract_candidates_from_pdf_bytes(b"%PDF-1.4\n")
+
+
 def test_http_failure_vs_healthy_no_new_notices():
     session = MagicMock()
     session.get.side_effect = Exception("Connection timed out")
@@ -363,3 +401,41 @@ def test_relay_mode_rejects_unapproved_final_url_and_bad_relay_scheme(monkeypatc
     )
     with pytest.raises(ValueError, match="Unapproved host"):
         cm.safe_get(session, "https://www.cdsco.gov.in/a.pdf")
+
+
+def test_direct_mode_rejects_redirect_before_following(monkeypatch):
+    monkeypatch.delenv("CDSCO_RELAY_URL", raising=False)
+    session = MagicMock()
+    session.get.return_value = _make_response(
+        "https://www.cdsco.gov.in/start",
+        status_code=302,
+        headers={"Location": "http://169.254.169.254/latest/meta-data/"},
+    )
+    with pytest.raises(ValueError, match="Unapproved URL scheme"):
+        cm.safe_get(session, "https://www.cdsco.gov.in/start")
+    assert session.get.call_count == 1
+    assert session.get.call_args.kwargs["allow_redirects"] is False
+
+
+def test_relay_error_redacts_secret_relay_url(monkeypatch):
+    monkeypatch.setenv("CDSCO_RELAY_URL", "https://secret-relay.example.com/api/hidden-endpoint")
+    session = MagicMock()
+    session.get.side_effect = cm.requests.exceptions.ConnectionError(
+        "HTTPSConnectionPool(host='secret-relay.example.com', port=443): Max retries exceeded with /api/hidden-endpoint"
+    )
+    with pytest.raises(cm.requests.RequestException) as exc_info:
+        cm.safe_get(session, "https://www.cdsco.gov.in/a.pdf")
+    msg = str(exc_info.value)
+    assert "secret-relay.example.com" not in msg
+    assert "/api/hidden-endpoint" not in msg
+
+
+def test_pdf_page_limit_enforced(monkeypatch):
+    import pdfplumber
+    fake_pdf = MagicMock()
+    fake_pdf.pages = [MagicMock()] * (cm.MAX_PDF_PAGES + 1)
+    ctx = MagicMock()
+    ctx.__enter__.return_value = fake_pdf
+    monkeypatch.setattr(pdfplumber, "open", lambda *_a, **_kw: ctx)
+    with pytest.raises(ValueError, match="max page limit"):
+        cm.extract_candidates_from_pdf_bytes(b"%PDF-1.4\n")

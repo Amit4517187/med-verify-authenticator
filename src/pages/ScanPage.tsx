@@ -139,7 +139,8 @@ const ScanPage = () => {
         });
         const result = await response.json().catch(() => ({}));
         if (response.ok || result.status === "unavailable") {
-          navigate("/results", { state: { ...result, search_name: trimmedName, verificationUrl: finalUrl } });
+          const { verificationUrl: _v, usageUrl: _u, ...safeResult } = result;
+          navigate("/results", { state: { ...safeResult, search_name: trimmedName, verificationUrl: finalUrl } });
           return;
         }
         throw new Error(result.message || "Instant catalogue lookup failed.");
@@ -196,7 +197,8 @@ const ScanPage = () => {
           batchVerification = { status: "unavailable", message: "Could not reach the batch lookup service.", batch_number: batch };
         }
       }
-      navigate("/results", { state: { ...data, batchVerification } });
+      const { verificationUrl: _v, usageUrl: _u, ...safeData } = data;
+      navigate("/results", { state: { ...safeData, batchVerification } });
     } catch (err: unknown) {
       const error = err as Error;
       const isNetworkError =

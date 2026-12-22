@@ -121,4 +121,24 @@ describe("lookup results", () => {
       expect(screen.getByText("Scanned expiry (YYMMDD): 271231")).toBeInTheDocument();
       expect(screen.getByText("A01")).toBeInTheDocument();
     });
+
+  it("blocks cross-origin verificationUrl and usageUrl overrides", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: "not_found" })));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderResult({
+        status: "catalogue_match",
+        drug_name: "Example Tablet",
+        composition: "Example ingredient",
+        verificationUrl: "https://evil.example/analyze",
+        usageUrl: "https://evil.example/usage",
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent("Blocked untrusted verification URL.");
+      for (const call of fetchMock.mock.calls) {
+        expect(String(call[0])).not.toContain("evil.example");
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -8,16 +8,19 @@ import {
   Alert,
 } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
-import { useLanguage } from "../contexts/LanguageContext";
+import { useLanguage, TranslationKey } from "../contexts/LanguageContext";
 import { getScanHistory, clearScanHistory } from "../services/storage";
 import { ScanHistoryItem } from "../types";
 
-const STATUS_CONFIG: Record<string, { emoji: string; color: string; label: string }> = {
-  safe: { emoji: "✅", color: "#34d399", label: "Genuine" },
-  verified_global: { emoji: "🌐", color: "#34d399", label: "Genuine (Global)" },
-  caution: { emoji: "⚠️", color: "#fbbf24", label: "Suspicious" },
-  danger: { emoji: "🚨", color: "#f87171", label: "Fake" },
-  error: { emoji: "❓", color: "#94a3b8", label: "Unknown" },
+const STATUS_CONFIG: Record<string, { emoji: string; color: string; labelKey: TranslationKey }> = {
+  verified_database: { emoji: "✅", color: "#34d399", labelKey: "genuine" },
+  verified_barcode: { emoji: "✅", color: "#34d399", labelKey: "genuine" },
+  safe: { emoji: "✅", color: "#34d399", labelKey: "genuine" },
+  verified_global: { emoji: "🌐", color: "#34d399", labelKey: "realMedicine" },
+  caution: { emoji: "⚠️", color: "#fbbf24", labelKey: "suspicious" },
+  danger: { emoji: "🚨", color: "#f87171", labelKey: "fake" },
+  unable_to_verify: { emoji: "❓", color: "#94a3b8", labelKey: "unableToVerify" },
+  error: { emoji: "❓", color: "#94a3b8", labelKey: "suspicious" },
 };
 
 export default function HistoryScreen() {
@@ -92,7 +95,7 @@ export default function HistoryScreen() {
                   {item.medicineName}
                 </Text>
                 <Text style={[styles.historyStatus, { color: cfg.color }]}>
-                  {cfg.label}
+                  {t(cfg.labelKey)}
                 </Text>
                 <Text style={styles.historyDate}>{formatDate(item.timestamp)}</Text>
               </View>

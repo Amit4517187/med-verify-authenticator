@@ -36,6 +36,10 @@ TRACKER_FILE = "scripts/processed_pdfs.json"
 ALLOWED_HOSTS = {"www.cdsco.gov.in", "cdsco.gov.in"}
 REQUEST_TIMEOUT_SEC = 25
 MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024  # 25 MB cap
+MAX_REDIRECTS = 5
+MAX_PDF_PAGES = 100
+MAX_PDF_EXTRACTED_CHARS = 500_000
+MAX_PDF_CANDIDATES = 5000
 PRODUCTION_TABLE_NAME = "banned_drugs_clean"
 
 SOURCES = [
@@ -126,6 +130,25 @@ def validate_relay_url(relay_url: str) -> str:
     raise ValueError(f"Unapproved CDSCO_RELAY_URL (must be https): {relay_url}")
 
 
+def redact_relay_secrets(text: str) -> str:
+    """Redact CDSCO_RELAY_URL and its host/path so exception logs cannot leak them."""
+    relay_url = os.getenv("CDSCO_RELAY_URL", "").strip()
+    if not relay_url:
+        return text
+    masked = text.replace(relay_url, "[REDACTED_RELAY_URL]")
+    parsed = urlparse(relay_url)
+    if parsed.hostname:
+        masked = masked.replace(parsed.hostname, "[REDACTED_RELAY_HOST]")
+    if parsed.path and parsed.path != "/":
+        masked = masked.replace(parsed.path, "[REDACTED_RELAY_PATH]")
+    return masked
+
+
+def safe_log_str(value: object) -> str:
+    """Escape untrusted URLs/errors and redact relay secrets before stdout logging."""
+    return repr(redact_relay_secrets(str(value)))
+
+
 def safe_get(
     session: requests.Session,
     url: str,
@@ -143,31 +166,45 @@ def safe_get(
         relay_secret = os.getenv("CDSCO_RELAY_SECRET", "").strip()
         if relay_secret:
             req_headers["x-relay-secret"] = relay_secret
-        resp = session.get(
-            relay_url,
-            params={"url": encoded},
-            headers=req_headers,
-            timeout=timeout,
-            verify=True,
-            allow_redirects=False,
-            stream=True,
-        )
-        resp.raise_for_status()
+        try:
+            resp = session.get(
+                relay_url,
+                params={"url": encoded},
+                headers=req_headers,
+                timeout=timeout,
+                verify=True,
+                allow_redirects=False,
+                stream=True,
+            )
+            resp.raise_for_status()
+        except Exception as exc:
+            raise requests.RequestException(redact_relay_secrets(str(exc))) from None
         final_target = resp.headers.get("X-Final-Url") or resp.headers.get("x-final-url") or encoded
         validate_cdsco_url(final_target)
         resp.url = final_target
     else:
-        resp = session.get(
-            encoded,
-            headers=HEADERS,
-            timeout=timeout,
-            verify=True,
-            allow_redirects=True,
-            stream=True,
-        )
-        # Validate final URL and any intermediate redirect targets
-        for hist in resp.history:
-            validate_cdsco_url(hist.url)
+        current_url = encoded
+        for _ in range(MAX_REDIRECTS + 1):
+            resp = session.get(
+                current_url,
+                headers=HEADERS,
+                timeout=timeout,
+                verify=True,
+                allow_redirects=False,
+                stream=True,
+            )
+            for hist in getattr(resp, "history", []) or []:
+                validate_cdsco_url(hist.url)
+            if 300 <= getattr(resp, "status_code", 200) < 400:
+                location = resp.headers.get("Location") or resp.headers.get("location")
+                resp.close()
+                if not location:
+                    raise ValueError("Redirect without Location header")
+                current_url = validate_cdsco_url(encode_url_path(urljoin(current_url, location)))
+                continue
+            break
+        else:
+            raise ValueError(f"Too many redirects (> {MAX_REDIRECTS})")
         validate_cdsco_url(resp.url)
         resp.raise_for_status()
 
@@ -332,7 +369,7 @@ def fetch_source_notices(session: requests.Session, source: Dict[str, str]) -> S
             source_url=source["url"],
             status="source_failure",
             notices=[],
-            error=str(e),
+            error=redact_relay_secrets(str(e)),
         )
 
     notices, has_structure = parse_notices_from_html(resp.text, resp.url, source["name"])
@@ -412,15 +449,23 @@ def extract_candidates_from_pdf_bytes(pdf_bytes: bytes) -> Tuple[List[str], str]
     full_text_lower = ""
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        if len(pdf.pages) > MAX_PDF_PAGES:
+            raise ValueError(f"PDF exceeds max page limit ({len(pdf.pages)} > {MAX_PDF_PAGES})")
+        text_chunks: List[str] = []
         for page in pdf.pages:
             text = page.extract_text() or ""
             extracted_chars += len(text.strip())
-            full_text_lower += " " + text.lower()
+            if extracted_chars > MAX_PDF_EXTRACTED_CHARS:
+                raise ValueError(f"PDF extracted text exceeds limit ({extracted_chars} > {MAX_PDF_EXTRACTED_CHARS})")
+            text_chunks.append(text.lower())
             for line in text.split("\n"):
                 clean = re.sub(r"^\s*[\d]+[\.\)]\s*", "", line).strip()
                 clean = re.sub(r"^\s*[ivxIVX]+[\.\)]\s*", "", clean).strip()
                 if is_likely_drug_name(clean):
                     candidates.add(clean)
+                    if len(candidates) > MAX_PDF_CANDIDATES:
+                        raise ValueError(f"PDF candidate count exceeds limit ({MAX_PDF_CANDIDATES})")
+        full_text_lower = " ".join(text_chunks)
 
     if extracted_chars < 20:
         return [], "needs_manual_review_scanned"
@@ -562,7 +607,7 @@ def run_discovery(session: Optional[requests.Session] = None) -> int:
     for res in results:
         if res.status != "ok":
             failures += 1
-            print(f"[FAIL] {res.source_name}: {res.status} ({res.error})")
+            print(f"[FAIL] {res.source_name}: {res.status} ({safe_log_str(res.error)})")
         else:
             total_notices += len(res.notices)
             print(f"[OK] {res.source_name}: {len(res.notices)} notice(s) found")
@@ -577,13 +622,13 @@ def run_discovery(session: Optional[requests.Session] = None) -> int:
                 samples_verified += 1
                 print(
                     f"[SAMPLE VERIFIED] source={res.source_name!r} title={sample.title!r} "
-                    f"date={sample.release_date!r} url={final_url} "
+                    f"date={sample.release_date!r} url={safe_log_str(final_url)} "
                     f"bytes={len(pdf_bytes)} pdf_verified=True review_status={review_status} "
                     f"candidates={len(candidates)}"
                 )
             except Exception as e:
                 failures += 1
-                print(f"[SAMPLE FAIL] source={res.source_name!r} {sample.download_url}: {e}")
+                print(f"[SAMPLE FAIL] source={res.source_name!r} {safe_log_str(sample.download_url)}: {safe_log_str(e)}")
 
     print(
         f"SUMMARY mode=discovery sources={len(SOURCES)} notices={total_notices} "
@@ -610,7 +655,7 @@ def run_staging(
     if failures:
         for r in results:
             if r.status != "ok":
-                print(f"[FAIL] {r.source_name}: {r.status} ({r.error})")
+                print(f"[FAIL] {r.source_name}: {r.status} ({safe_log_str(r.error)})")
 
     notices_found = sum(len(r.notices) for r in results if r.status == "ok")
     pdfs_verified = 0
@@ -652,7 +697,7 @@ def run_staging(
                 rows_staged += 1
             except Exception as e:
                 failures += 1
-                print(f"[ERROR] Failed processing {notice.download_url}: {e}")
+                print(f"[ERROR] Failed processing {safe_log_str(notice.download_url)}: {safe_log_str(e)}")
 
     save_tracker(tracker, tracker_file)
     print(

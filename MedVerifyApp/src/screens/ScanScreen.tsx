@@ -108,7 +108,8 @@ export default function ScanScreen({ navigation }: Props) {
 
   const handleBarCodeScanned = ({ data }: { data: string }) => {
     setShowScanner(false);
-    setForm((prev) => ({ ...prev, barcode: data }));
+    // Strip newlines so scanned QR payloads cannot break line-delimited inputs.
+    setForm((prev) => ({ ...prev, barcode: data.replace(/[\r\n]+/g, " ").trim() }));
   };
 
   // Submit

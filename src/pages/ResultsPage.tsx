@@ -80,6 +80,35 @@ interface ResultState {
   batchVerification?: BatchVerification | null;
 }
 
+function normalizeApiBase(raw: string): string {
+  let base = raw.trim();
+  if (base.includes("huggingface.co/spaces/")) {
+    const parts = base.split("huggingface.co/spaces/")[1].split("/");
+    if (parts.length >= 2) {
+      base = `https://${parts[0].toLowerCase()}-${parts[1].toLowerCase()}.hf.space`;
+    }
+  }
+  return base.replace(/\/$/, "");
+}
+
+function resolveTrustedApiUrl(candidate?: string): string | null {
+  const trimmed = candidate?.trim();
+  if (!trimmed) return null;
+  try {
+    const configured = normalizeApiBase(import.meta.env.VITE_API_URL || "");
+    const configuredOrigin = configured
+      ? new URL(configured, window.location.origin).origin
+      : null;
+    const parsed = new URL(trimmed, window.location.origin);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const allowedOrigin = parsed.origin === window.location.origin || (configuredOrigin !== null && parsed.origin === configuredOrigin);
+    if (!allowedOrigin) return null;
+    return trimmed.startsWith("/") && !trimmed.startsWith("//") ? trimmed : parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 const ResultsPage = () => {
   const { lang, t } = useLanguage();
   const location = useLocation();
@@ -87,20 +116,26 @@ const ResultsPage = () => {
   const [liveRetry, setLiveRetry] = useState(0);
   const [liveError, setLiveError] = useState("");
   const state = location.state as ResultState | null;
+  const trustedVerificationUrl = resolveTrustedApiUrl(state?.verificationUrl);
+  const trustedUsageUrl = resolveTrustedApiUrl(state?.usageUrl);
 
   const liveName = state?.status === "catalogue_candidates" ? undefined :
     state?.drug_name || state?.drugName || state?.search_name;
   const liveRequest = useRef<{ key: string; promise: Promise<ResultState> }>();
   useEffect(() => {
     if (!state?.verificationUrl || !liveName) return;
-    const key = JSON.stringify([location.key, state.verificationUrl, liveName, liveRetry]);
+    if (!trustedVerificationUrl) {
+      setLiveError("Blocked untrusted verification URL.");
+      return;
+    }
+    const key = JSON.stringify([location.key, trustedVerificationUrl, liveName, liveRetry]);
     let active = true;
     setLiveError("");
     if (liveRequest.current?.key !== key) {
       const form = new FormData();
       form.append("medicineName", liveName);
       form.append("lang", lang);
-      const promise = fetch(state.verificationUrl, { method: "POST", body: form }).then(async response => {
+      const promise = fetch(trustedVerificationUrl, { method: "POST", body: form }).then(async response => {
         const result: ResultState = await response.json();
         if (!response.ok || result.status === "unavailable" || result.status === "error" || !result.status) {
           throw new Error(result.message || "Live verification unavailable.");
@@ -130,13 +165,13 @@ const ResultsPage = () => {
           result.usage_pending = state.usage_pending;
         }
       }
-      result.usageUrl = state.verificationUrl;
-      navigate("/results", { replace: true, state: result });
+      const { verificationUrl: _v, usageUrl: _u, ...safeResult } = result;
+      navigate("/results", { replace: true, state: { ...safeResult, usageUrl: trustedVerificationUrl } });
     }).catch(error => {
       if (active) setLiveError(error instanceof Error ? error.message : "Live verification unavailable.");
     });
     return () => { active = false; };
-  }, [state, liveName, location.key, liveRetry, lang, navigate]);
+  }, [state, trustedVerificationUrl, liveName, location.key, liveRetry, lang, navigate]);
 
   const [usageInfo, setUsageInfo] = useState<{ key?: string; description?: string; source?: string; url?: string; sources?: { name: string; url: string }[]; method?: string; loading?: boolean; error?: string }>({});
   const usageName = state?.drug_name || state?.drugName;
@@ -149,12 +184,9 @@ const ResultsPage = () => {
   const hasInlineUsage = (!state?.usage_language || state.usage_language === lang || state.usage_pending) && !!inlineUsage && !!(state?.usage_source || state?.usage_sources?.length) && !["unknown", "medicine", "information not available.", "used for patient health management.", "information restricted in offline mode."].includes(inlineUsage.trim().toLowerCase());
   const inlineComplete = hasInlineUsage && !state?.usage_pending;
   const preferInlineUsage = hasInlineUsage && (inlineComplete || !currentUsage.description);
-  let usageBase = (state?.usageUrl || state?.verificationUrl || import.meta.env.VITE_API_URL || "").trim();
-  if (usageBase.includes("huggingface.co/spaces/")) {
-    const parts = usageBase.split("huggingface.co/spaces/")[1].split("/");
-    if (parts.length >= 2) usageBase = `https://${parts[0].toLowerCase()}-${parts[1].toLowerCase()}.hf.space`;
-  }
-  usageBase = usageBase.replace(/\/$/, "").replace(/\/analyze$/, "");
+  const usageBase = normalizeApiBase(
+    trustedUsageUrl || trustedVerificationUrl || import.meta.env.VITE_API_URL || ""
+  ).replace(/\/analyze$/, "");
   useEffect(() => {
     if (!canShowUsage || inlineComplete) {
       setUsageInfo({});

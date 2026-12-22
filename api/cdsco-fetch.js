@@ -95,14 +95,36 @@ export default async function handler(req, res) {
       });
     }
 
-    const contentLength = Number(response.headers.get("content-length") || 0);
-    if (contentLength > MAX_BODY_BYTES) {
-      return res.status(413).json({ error: "Upstream response exceeds relay limit" });
+    const contentLengthHeader = response.headers.get("content-length");
+    if (contentLengthHeader !== null) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+        await response.body?.cancel?.().catch(() => {});
+        return res.status(413).json({ error: "Upstream response exceeds relay limit" });
+      }
     }
 
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > MAX_BODY_BYTES) {
-      return res.status(413).json({ error: "Upstream response exceeds relay limit" });
+    let buffer;
+    if (response.body && typeof response.body.getReader === "function") {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_BODY_BYTES) {
+          await reader.cancel().catch(() => {});
+          return res.status(413).json({ error: "Upstream response exceeds relay limit" });
+        }
+        chunks.push(value);
+      }
+      buffer = Buffer.concat(chunks, total);
+    } else {
+      buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.length > MAX_BODY_BYTES) {
+        return res.status(413).json({ error: "Upstream response exceeds relay limit" });
+      }
     }
 
     const contentType = response.headers.get("content-type") || "application/octet-stream";

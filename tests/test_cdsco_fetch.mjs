@@ -94,3 +94,42 @@ test("relays approved cdsco response with X-Final-Url", async () => {
     globalThis.fetch = origFetch;
   }
 });
+
+test("aborts chunked stream without Content-Length when exceeding 4.4MB", async () => {
+  process.env.CDSCO_RELAY_SECRET = "my-secret";
+  const origFetch = globalThis.fetch;
+  let cancelled = false;
+  let pulls = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(new Uint8Array(1_500_000));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  globalThis.fetch = async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers({ "content-type": "application/pdf" }),
+    body: stream,
+  });
+
+  try {
+    const res = createMockRes();
+    await handler(
+      {
+        method: "GET",
+        headers: { "x-relay-secret": "my-secret" },
+        query: { url: "https://www.cdsco.gov.in/huge.pdf" },
+      },
+      res
+    );
+    assert.equal(res.statusCode, 413);
+    assert.equal(cancelled, true);
+    assert.ok(pulls <= 4);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

@@ -120,17 +120,24 @@ export default function ResultsScreen({ navigation, route }: Props) {
   const handleGetCertificate = async () => {
     try {
       setIsGeneratingPdf(true);
+      const escapeHtml = (value?: string) =>
+        (value || "N/A")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
       const html = `
         <html>
           <body style="font-family: sans-serif; padding: 40px;">
             <h1 style="color: #0f172a;">MedVerify Certificate</h1>
-            <h2 style="color: ${config.textColor};">${t(config.label as TranslationKey)}</h2>
+            <h2 style="color: ${config.textColor};">${escapeHtml(t(config.label as TranslationKey))}</h2>
             <hr />
-            <p><strong>Medicine Name:</strong> ${result.drug_name || "N/A"}</p>
-            <p><strong>Composition:</strong> ${result.composition || "N/A"}</p>
-            <p><strong>Analysis:</strong> ${result.message || "N/A"}</p>
+            <p><strong>Medicine Name:</strong> ${escapeHtml(result.drug_name)}</p>
+            <p><strong>Composition:</strong> ${escapeHtml(result.composition)}</p>
+            <p><strong>Analysis:</strong> ${escapeHtml(result.message)}</p>
             <br />
-            <p style="color: #64748b; font-size: 12px;">Generated on: ${new Date().toLocaleString()}</p>
+            <p style="color: #64748b; font-size: 12px;">Generated on: ${escapeHtml(new Date().toLocaleString())}</p>
           </body>
         </html>
       `;

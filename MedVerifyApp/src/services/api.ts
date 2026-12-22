@@ -20,13 +20,15 @@ export async function analyzeMedicine(input: AnalyzeInput): Promise<Verification
       name: input.fileName,
     });
   } else {
-    const parts = [
-      input.medicineName && `Medicine: ${input.medicineName}`,
-      input.batchNumber && `Batch: ${input.batchNumber}`,
-      input.barcode && `Barcode: ${input.barcode}`,
-      input.manufacturer && `Manufacturer: ${input.manufacturer}`,
-    ].filter(Boolean);
-    formData.append("manual_text", parts.join("\n"));
+    const clean = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
+    const medicineName = clean(input.medicineName);
+    const batchNumber = clean(input.batchNumber);
+    const barcode = clean(input.barcode);
+    const manufacturer = clean(input.manufacturer);
+    if (medicineName) formData.append("medicineName", medicineName);
+    if (batchNumber) formData.append("batchNumber", batchNumber);
+    if (barcode) formData.append("barcode", barcode);
+    if (manufacturer) formData.append("manufacturer", manufacturer);
   }
 
   const headers: Record<string, string> = {
