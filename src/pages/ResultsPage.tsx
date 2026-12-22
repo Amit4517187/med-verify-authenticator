@@ -347,6 +347,7 @@ const ResultsPage = () => {
   const batchAlert = ["recalled", "caution", "alert", "possible_recall"].includes(batchVerification?.status);
   const labels: Record<string, string> = {
     published_reference: "Historical product reference",
+    candidate_match: "Possible barcode product match",
     label_link: "Medicine information QR",
     offline_match: lang === "hi" ? "ऑफ़लाइन सूची में नाम मिला" : "Offline catalogue match",
     unavailable: lang === "hi" ? "जाँच उपलब्ध नहीं है" : "Lookup unavailable",
@@ -406,8 +407,11 @@ const ResultsPage = () => {
                 <p><a className="underline text-primary" href={state.label_url} target="_blank" rel="noreferrer">Open manufacturer information leaflet</a></p>
               )}
               {state.candidate_name && <p>Possible name: {state.candidate_name}</p>}
-              {state.gtin && (status === "not_found" || status === "unavailable" || state.barcode_status === "not_found" || state.barcode_status === "unavailable") && (
-                <p><a className="underline text-primary" href="https://www.gs1india.org/services/smart-consumer" target="_blank" rel="noreferrer">Check this GTIN using GS1 India's free consumer service</a></p>
+              {state.candidate_name && state.source_url && ["https://www.apollopharmacy.in/", "https://www.pmbjkmakkalmarunthagam.in/", "https://huggingface.co/datasets/PackSense/"].some(prefix => state.source_url.startsWith(prefix)) && (
+                <a className="underline text-primary" href={state.source_url} target="_blank" rel="noreferrer">View the unconfirmed barcode reference</a>
+              )}
+              {state.gtin && (status === "not_found" || status === "unavailable" || status === "candidate_match" || state.barcode_status === "not_found" || state.barcode_status === "unavailable") && (
+                <p><a className="underline text-primary" href="https://www.gs1india.org/services/gtin-validation" target="_blank" rel="noreferrer">Check this GTIN using GS1 India's public validation form</a></p>
               )}
               {state.traceability_status && <p>Ledger: {traceability_id || state.traceability_status}</p>}
               <p className="text-center text-sm text-muted-foreground">{message || batchVerification?.message || config.desc}</p>
