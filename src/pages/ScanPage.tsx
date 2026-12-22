@@ -47,7 +47,7 @@ const ScanPage = () => {
   const [barcodeFormat, setBarcodeFormat] = useState("");
   const [showError, setShowError] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [errorType, setErrorType] = useState<"network" | "server" | "api" | "validation">("network");
+  const [errorType, setErrorType] = useState<"network" | "server" | "api" | "validation" | "retake">("network");
   const [showScanner, setShowScanner] = useState(false);
   const [form, setForm] = useState({
     medicineName: "",
@@ -143,12 +143,18 @@ const ScanPage = () => {
         }
         const body = await response.json().catch(() => ({}));
         if (response.ok && body.status && body.status !== "error") return body;
-        if (body.status === "unavailable") return body;
+        if (body.status === "unavailable" || body.status === "retake_photo") return body;
         const message = body.message || `Product lookup failed (HTTP ${response.status}).`;
         if (trimmedBatch && response.status >= 500) return { status: "unavailable", message };
         throw new Error(message);
       };
       const data = await analyzeProduct();
+      if (data.status === "retake_photo") {
+        setErrorType("retake");
+        setErrorMessage(data.message);
+        setShowError(true);
+        return;
+      }
 
       if (data.drug_name && ["verified_database", "verified_barcode", "verified_global"].includes(data.status)) {
         try {
@@ -472,7 +478,7 @@ const ScanPage = () => {
                   )}
                 </div>
                 <DialogTitle className="text-center font-display">
-                  {errorType === "network"
+                  {errorType === "retake" ? "Retake medicine photo" : errorType === "network"
                     ? t("connectionErrorTitle")
                     : errorType === "validation"
                       ? "Missing Information"
@@ -485,7 +491,10 @@ const ScanPage = () => {
                 </DialogDescription>
               </DialogHeader>
               <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-center">
-                {errorType !== "validation" && (
+                {errorType === "retake" && (
+                  <Button onClick={() => { setShowError(false); fileRef.current?.click(); }}>Upload new photo</Button>
+                )}
+                {errorType !== "validation" && errorType !== "retake" && (
                   <Button
                     variant="default"
                     onClick={() => { setShowError(false); handleSubmit(); }}

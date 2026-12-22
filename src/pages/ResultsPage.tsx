@@ -35,6 +35,7 @@ interface ResultState {
   drugName?: string;
   source?: string;
   scan_notice?: string;
+  printed_details?: Record<string, string>;
   gtin?: string;
   batch_number?: string;
   encoded_expiry?: string;
@@ -376,6 +377,14 @@ const ResultsPage = () => {
             <CardContent className="px-4 py-4 sm:p-6">
               {state.unavailable_sources?.length > 0 && <p>Unavailable: {state.unavailable_sources.join(", ")}</p>}
               {state.scan_notice && <p>{state.scan_notice}</p>}
+              {state.printed_details && Object.keys(state.printed_details).length > 0 && (
+                <section className="my-3 rounded-md bg-muted p-3 text-sm">
+                  <h2 className="font-semibold">Detected label details (unconfirmed)</h2>
+                  {Object.entries(state.printed_details).map(([key, value]) => (
+                    <p key={key}>{key.replace(/^printed_/, "").replace(/_/g, " ")}: {value}</p>
+                  ))}
+                </section>
+              )}
               {state.gtin && <p>GTIN: {state.gtin}</p>}
               {state.batch_number && <p>Scanned lot: {state.batch_number}</p>}
               {state.encoded_expiry && <p>Scanned expiry (YYMMDD): {state.encoded_expiry}</p>}
