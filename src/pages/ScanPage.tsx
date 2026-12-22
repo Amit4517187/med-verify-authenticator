@@ -131,6 +131,20 @@ const ScanPage = () => {
       const finalBase = baseApiUrl.endsWith("/") ? baseApiUrl.slice(0, -1) : baseApiUrl;
       const finalUrl = finalBase.endsWith("/analyze") ? finalBase : `${finalBase}/analyze`;
 
+      const instantNameSearch = !imageFile && !!trimmedName && !trimmedBarcode && !trimmedBatch && !trimmedMfg;
+      if (instantNameSearch) {
+        const response = await fetch(finalUrl.replace(/\/analyze$/, "/search-medicine"), {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ medicineName: trimmedName }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (response.ok || result.status === "unavailable") {
+          navigate("/results", { state: { ...result, search_name: trimmedName, verificationUrl: finalUrl } });
+          return;
+        }
+        throw new Error(result.message || "Instant catalogue lookup failed.");
+      }
+
       const batchOnly = !imageFile && !trimmedName && !trimmedBarcode && !!trimmedBatch;
       const analyzeProduct = async () => {
         if (batchOnly) return { status: "batch_only", message: "" };

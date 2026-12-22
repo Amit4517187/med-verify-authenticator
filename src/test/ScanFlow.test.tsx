@@ -63,6 +63,17 @@ describe("scan submission", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Lab failure alert");
   });
 
+  it("uses the instant catalogue for names without photo, barcode or batch", async () => {
+    fetchMock.mockResolvedValueOnce(reply({ status: "catalogue_match", drug_name: "Dolo 650 Tablet",
+      message: "Live check required" }));
+    scan();
+    fireEvent.change(screen.getByLabelText("Medicine Name"), { target: { value: "Dolo 650" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify Medicine" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("catalogue_match");
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/search-medicine$/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("submits a batch alone and retains a service error", async () => {
     fetchMock.mockResolvedValueOnce(reply({ message: "Batch table missing", status: "unavailable" }, 503));
     scan();

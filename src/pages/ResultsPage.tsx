@@ -1,5 +1,5 @@
 import { useState, useRef } from "react";
-import { Link, useLocation, Navigate } from "react-router-dom";
+import { Link, useLocation, Navigate, useNavigate } from "react-router-dom";
 import { useLanguage } from "@/contexts/LanguageContext";
 import {
   ShieldCheck, ShieldAlert, ShieldX, AlertTriangle, MapPin, ChevronRight, HelpCircle,
@@ -32,6 +32,9 @@ interface BatchVerification {
 
 interface ResultState {
   status: string;
+  search_name?: string;
+  verificationUrl?: string;
+  candidates?: { name: string; composition: string; manufacturer: string }[];
   drug_name?: string;
   drugName?: string;
   source?: string;
@@ -72,6 +75,9 @@ interface ResultState {
 const ResultsPage = () => {
   const { lang, t } = useLanguage();
   const location = useLocation();
+  const navigate = useNavigate();
+  const [liveChecking, setLiveChecking] = useState(false);
+  const [liveError, setLiveError] = useState("");
   const state = location.state as ResultState | null;
 
   const [reported, setReported] = useState(false);
@@ -200,6 +206,25 @@ const ResultsPage = () => {
     community_report_count: communityReportCount, 
     batchVerification 
   } = state;
+
+  const runLiveVerification = async (name: string) => {
+    if (!state.verificationUrl || !name) return;
+    setLiveChecking(true);
+    setLiveError("");
+    try {
+      const form = new FormData();
+      form.append("medicineName", name);
+      form.append("lang", lang);
+      const response = await fetch(state.verificationUrl, { method: "POST", body: form });
+      const result = await response.json();
+      if (!response.ok && result.status !== "unavailable") throw new Error(result.message || "Live verification failed.");
+      navigate("/results", { replace: true, state: result });
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : "Live verification unavailable.");
+    } finally {
+      setLiveChecking(false);
+    }
+  };
 
   const drugName = drug_name || stateDrugName || batchVerification?.drug_name || "";
   const batchLabels: Record<string, string> = {
@@ -346,6 +371,9 @@ const ResultsPage = () => {
 
   const batchAlert = ["recalled", "caution", "alert", "possible_recall"].includes(batchVerification?.status);
   const labels: Record<string, string> = {
+    catalogue_match: "Medicine name found",
+    catalogue_candidates: "Matching medicine names",
+    catalogue_not_found: "Name not in local catalogue",
     published_reference: "Historical product reference",
     candidate_match: "Possible barcode product match",
     label_link: "Medicine information QR",
@@ -415,6 +443,27 @@ const ResultsPage = () => {
               )}
               {state.traceability_status && <p>Ledger: {traceability_id || state.traceability_status}</p>}
               <p className="text-center text-sm text-muted-foreground">{message || batchVerification?.message || config.desc}</p>
+              {state.verificationUrl && (
+                <div className="mt-4 space-y-3">
+                  {status === "catalogue_candidates" && state.candidates?.map((candidate, index) => (
+                    <div key={index} className="rounded-md border p-3 text-sm">
+                      <p className="font-semibold">{candidate.name}</p>
+                      <p>{candidate.composition}</p>
+                      <p className="text-muted-foreground">{candidate.manufacturer}</p>
+                      <Button className="mt-2" variant="outline" size="sm" disabled={liveChecking}
+                        onClick={() => runLiveVerification(candidate.name)}>Check live alerts</Button>
+                    </div>
+                  ))}
+                  {status !== "catalogue_candidates" && (
+                    <Button className="w-full" disabled={liveChecking}
+                      onClick={() => runLiveVerification(drugName || state.search_name)}>
+                      {liveChecking ? "Checking live sources…" : "Run full live verification"}
+                    </Button>
+                  )}
+                  {liveChecking && status === "catalogue_candidates" && <p role="status">Checking live sources…</p>}
+                  {liveError && <p role="alert" className="text-destructive">{liveError}</p>}
+                </div>
+              )}
             </CardContent>
           </Card>
         </ScrollReveal>
