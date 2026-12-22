@@ -11,7 +11,7 @@ function renderResult(state: Record<string, unknown>) {
 }
 
 describe("lookup results", () => {
-  it("shows returned evidence and ledger availability", () => {
+  it("shows returned evidence and hides ledger availability", () => {
     renderResult({ status: "verified_database", drug_name: "Sample Med",
       message: "Matched by name.", traceability_status: "Unavailable",
       evidence: { packaging_analysis: "Not Evaluated", regulatory_status: "Unavailable" } });
@@ -19,8 +19,40 @@ describe("lookup results", () => {
     expect(screen.getByText("Matched by name.")).toBeInTheDocument();
     fireEvent.click(screen.getByText("Show Details"));
     expect(screen.getByText("Packaging Analysis").closest("li")).toHaveTextContent("Not Evaluated");
-    expect(screen.getByText("Ledger: Unavailable")).toBeInTheDocument();
+    expect(screen.queryByText(/Ledger:/)).toBeNull();
     expect(screen.queryByText("Low Risk")).toBeNull();
+  });
+
+  it("automatically checks live sources and replaces the instant result", async () => {
+    let finish!: (response: Response) => void;
+    const fetchMock = vi.fn().mockReturnValue(new Promise<Response>(resolve => { finish = resolve; }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderResult({ status: "catalogue_match", drug_name: "Example Tablet", verificationUrl: "/analyze" });
+      expect(screen.getByRole("heading", { name: "Medicine name found" })).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent("Checking live regulatory sources");
+      expect(screen.queryByRole("button", { name: "Run full live verification" })).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][1].body.get("medicineName")).toBe("Example Tablet");
+      finish(new Response(JSON.stringify({ status: "verified_database", drug_name: "Example Tablet",
+        message: "Live match complete.", traceability_id: "internal-id", traceability_status: "Recorded" })));
+      expect(await screen.findByRole("heading", { name: "Medicine name matched" })).toBeInTheDocument();
+      expect(screen.queryByText(/internal-id|Ledger:/)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the local result when automatic live checks fail", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Connection failed")));
+    try {
+      renderResult({ status: "catalogue_match", drug_name: "Example Tablet", verificationUrl: "/analyze" });
+      expect(await screen.findByRole("alert")).toHaveTextContent("Connection failed");
+      expect(screen.getByRole("heading", { name: "Medicine name found" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Retry live checks" })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("shows inline usage and its source for the Astikof result", () => {

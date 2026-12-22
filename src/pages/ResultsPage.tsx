@@ -80,9 +80,43 @@ const ResultsPage = () => {
   const { lang, t } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
-  const [liveChecking, setLiveChecking] = useState(false);
+  const [liveRetry, setLiveRetry] = useState(0);
   const [liveError, setLiveError] = useState("");
   const state = location.state as ResultState | null;
+
+  const liveName = state?.status === "catalogue_candidates" ? undefined :
+    state?.drug_name || state?.drugName || state?.search_name;
+  const liveRequest = useRef<{ key: string; promise: Promise<ResultState> }>();
+  useEffect(() => {
+    if (!state?.verificationUrl || !liveName) return;
+    const key = JSON.stringify([location.key, state.verificationUrl, liveName, liveRetry]);
+    let active = true;
+    setLiveError("");
+    if (liveRequest.current?.key !== key) {
+      const form = new FormData();
+      form.append("medicineName", liveName);
+      form.append("lang", lang);
+      const promise = fetch(state.verificationUrl, { method: "POST", body: form }).then(async response => {
+        const result: ResultState = await response.json();
+        if (!response.ok || result.status === "unavailable" || result.status === "error" || !result.status) {
+          throw new Error(result.message || "Live verification unavailable.");
+        }
+        return result;
+      });
+      liveRequest.current = { key, promise };
+    }
+    liveRequest.current.promise.then(result => {
+      if (!active) return;
+      if (state.status === "catalogue_match" && result.status === "unable_to_verify") {
+        setLiveError(result.message || "Live sources could not confirm the local match.");
+        return;
+      }
+      navigate("/results", { replace: true, state: result });
+    }).catch(error => {
+      if (active) setLiveError(error instanceof Error ? error.message : "Live verification unavailable.");
+    });
+    return () => { active = false; };
+  }, [state, liveName, location.key, liveRetry, lang, navigate]);
 
   const [usageInfo, setUsageInfo] = useState<{ key?: string; description?: string; source?: string; url?: string; method?: string; loading?: boolean; error?: string }>({});
   const usageName = state?.drug_name || state?.drugName;
@@ -243,30 +277,20 @@ const ResultsPage = () => {
     composition, 
     manufacturer, 
     usage_description, 
-    traceability_id, 
     message, 
     community_flagged: communityFlagged, 
     community_report_count: communityReportCount, 
     batchVerification 
   } = state;
 
-  const runLiveVerification = async (name: string) => {
-    if (!state.verificationUrl || !name) return;
-    setLiveChecking(true);
-    setLiveError("");
-    try {
-      const form = new FormData();
-      form.append("medicineName", name);
-      form.append("lang", lang);
-      const response = await fetch(state.verificationUrl, { method: "POST", body: form });
-      const result = await response.json();
-      if (!response.ok && result.status !== "unavailable") throw new Error(result.message || "Live verification failed.");
-      navigate("/results", { replace: true, state: result });
-    } catch (err) {
-      setLiveError(err instanceof Error ? err.message : "Live verification unavailable.");
-    } finally {
-      setLiveChecking(false);
-    }
+  const selectMedicine = (candidate: NonNullable<ResultState["candidates"]>[number]) => {
+    navigate("/results", { replace: true, state: {
+      ...state, status: "catalogue_match", drug_name: candidate.name,
+      composition: candidate.composition, manufacturer: candidate.manufacturer,
+      candidates: undefined, search_name: candidate.name,
+      message: "Medicine name matched the local catalogue.",
+      evidence: { ...state.evidence, medicine_identified: "Name match" },
+    } });
   };
 
   const drugName = drug_name || stateDrugName || batchVerification?.drug_name || "";
@@ -486,7 +510,6 @@ const ResultsPage = () => {
               {state.gtin && (status === "not_found" || status === "unavailable" || status === "candidate_match" || state.barcode_status === "not_found" || state.barcode_status === "unavailable") && (
                 <p><a className="underline text-primary" href="https://www.gs1india.org/services/gtin-validation" target="_blank" rel="noreferrer">Check this GTIN using GS1 India's public validation form</a></p>
               )}
-              {state.traceability_status && <p>Ledger: {traceability_id || state.traceability_status}</p>}
               <p className="text-center text-sm text-muted-foreground">{message || batchVerification?.message || config.desc}</p>
               {state.verificationUrl && (
                 <div className="mt-4 space-y-3">
@@ -495,18 +518,21 @@ const ResultsPage = () => {
                       <p className="font-semibold">{candidate.name}</p>
                       <p>{candidate.composition}</p>
                       <p className="text-muted-foreground">{candidate.manufacturer}</p>
-                      <Button className="mt-2" variant="outline" size="sm" disabled={liveChecking}
-                        onClick={() => runLiveVerification(candidate.name)}>Check live alerts</Button>
+                      <Button className="mt-2" variant="outline" size="sm"
+                        onClick={() => selectMedicine(candidate)}>Select medicine</Button>
                     </div>
                   ))}
-                  {status !== "catalogue_candidates" && (
-                    <Button className="w-full" disabled={liveChecking}
-                      onClick={() => runLiveVerification(drugName || state.search_name)}>
-                      {liveChecking ? "Checking live sources…" : "Run full live verification"}
-                    </Button>
+                  {status !== "catalogue_candidates" && !liveError && (
+                    <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Checking live regulatory sources…
+                    </p>
                   )}
-                  {liveChecking && status === "catalogue_candidates" && <p role="status">Checking live sources…</p>}
-                  {liveError && <p role="alert" className="text-destructive">{liveError}</p>}
+                  {liveError && (
+                    <>
+                      <p role="alert" className="text-destructive">Live check incomplete. {liveError}</p>
+                      <Button variant="outline" className="w-full" onClick={() => setLiveRetry(value => value + 1)}>Retry live checks</Button>
+                    </>
+                  )}
                 </div>
               )}
             </CardContent>
@@ -644,7 +670,7 @@ const ResultsPage = () => {
                           </li>
                           <li className="flex justify-between items-center border-b border-border/40 pb-1">
                             <span className="text-muted-foreground text-xs">{t("regulatoryStatus")}</span>
-                            <span className="font-semibold text-xs">{getTranslatedValue(state.evidence.regulatory_status)}</span>
+                            <span className="font-semibold text-xs">{state.verificationUrl && status !== "catalogue_candidates" ? (liveError ? "Live check incomplete" : "Checking live sources…") : getTranslatedValue(state.evidence.regulatory_status)}</span>
                           </li>
                           <li className="flex justify-between items-center border-b border-border/40 pb-1">
                             <span className="text-muted-foreground text-xs">{t("packagingAnalysis")}</span>
