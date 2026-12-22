@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Link, useLocation, Navigate, useNavigate } from "react-router-dom";
 import { useLanguage } from "@/contexts/LanguageContext";
 import {
@@ -53,6 +53,10 @@ interface ResultState {
   composition?: string;
   manufacturer?: string;
   usage_description?: string | { en: string; hi?: string };
+  usage_source?: string;
+  usage_source_url?: string;
+  usage_method?: string;
+  usage_language?: string;
   traceability_id?: string;
   visual_anomaly_detected?: boolean;
   message: string;
@@ -79,6 +83,45 @@ const ResultsPage = () => {
   const [liveChecking, setLiveChecking] = useState(false);
   const [liveError, setLiveError] = useState("");
   const state = location.state as ResultState | null;
+
+  const [usageInfo, setUsageInfo] = useState<{ key?: string; description?: string; source?: string; url?: string; method?: string; loading?: boolean; error?: string }>({});
+  const usageName = state?.drug_name || state?.drugName;
+  const usageComposition = state?.composition;
+  const canShowUsage = !!usageName && !!usageComposition && ["catalogue_match", "verified_database", "verified_barcode", "verified_global", "published_reference", "offline_match"].includes(state?.status);
+  const inlineUsage = typeof state?.usage_description === "string" ? state.usage_description :
+    state?.usage_description?.[lang] || state?.usage_description?.en;
+  const usageKey = JSON.stringify([usageName, usageComposition, lang]);
+  const currentUsage = usageInfo.key === usageKey ? usageInfo : {};
+  const hasInlineUsage = (!state?.usage_language || state.usage_language === lang) && !!inlineUsage && !["unknown", "medicine", "information not available.", "used for patient health management.", "information restricted in offline mode."].includes(inlineUsage.trim().toLowerCase());
+  useEffect(() => {
+    if (!canShowUsage || hasInlineUsage) {
+      setUsageInfo({});
+      return;
+    }
+    const controller = new AbortController();
+    setUsageInfo({ key: usageKey, loading: true });
+    let base = (state?.verificationUrl || import.meta.env.VITE_API_URL || "").trim();
+    if (base.includes("huggingface.co/spaces/")) {
+      const parts = base.split("huggingface.co/spaces/")[1].split("/");
+      if (parts.length >= 2) base = `https://${parts[0].toLowerCase()}-${parts[1].toLowerCase()}.hf.space`;
+    }
+    base = base.replace(/\/$/, "").replace(/\/analyze$/, "");
+    fetch(`${base}/medicine-usage`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
+      body: JSON.stringify({ medicineName: usageName, composition: usageComposition, lang }),
+    }).then(async response => {
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      if (response.ok && data.status === "available" && data.usage_description) {
+        setUsageInfo({ key: usageKey, description: data.usage_description, source: data.usage_source, url: data.usage_source_url, method: data.usage_method });
+      } else {
+        setUsageInfo({ key: usageKey, error: data.message || "Medicine usage information is unavailable." });
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setUsageInfo({ key: usageKey, error: "Medicine usage information is temporarily unavailable." });
+    });
+    return () => controller.abort();
+  }, [canShowUsage, hasInlineUsage, usageName, usageComposition, lang, usageKey, state?.verificationUrl]);
 
   const [reported, setReported] = useState(false);
   const [reportError, setReportError] = useState(false);
@@ -258,8 +301,10 @@ const ResultsPage = () => {
     return map[val] ? t(map[val]) : val || "Not Evaluated";
   };
 
-  const displayUsageDesc = typeof usage_description === "string" ? usage_description :
-    usage_description?.[lang] || usage_description?.en;
+  const displayUsageDesc = hasInlineUsage ? inlineUsage : currentUsage.description;
+  const usageSource = hasInlineUsage ? state.usage_source : currentUsage.source;
+  const usageSourceUrl = hasInlineUsage ? state.usage_source_url : currentUsage.url;
+  const usageMethod = hasInlineUsage ? state.usage_method : currentUsage.method;
 
   if (status === "error") {
     return (
@@ -524,10 +569,20 @@ const ResultsPage = () => {
                   >
                     {composition}
                   </p>
-                  {displayUsageDesc && displayUsageDesc !== "Information not available." && (
+                  {canShowUsage && (
                     <div className="mt-2 rounded-md bg-muted/50 p-2.5 border border-border/50">
                       <p className="text-xs font-semibold text-primary mb-0.5 mt-0">{t("whatUsedFor")}</p>
-                      <p className="text-xs text-muted-foreground leading-relaxed">{displayUsageDesc}</p>
+                      <p className="text-xs text-muted-foreground leading-relaxed" aria-live="polite">
+                        {displayUsageDesc || ((!currentUsage.key || currentUsage.loading) ? "Looking up published medicine information…" : currentUsage.error || "Medicine usage information is unavailable.")}
+                      </p>
+                      {usageSource && (
+                        <p className="mt-1 text-[11px] text-muted-foreground">
+                          {usageSourceUrl?.startsWith("https://") ? (
+                            <a className="underline" href={usageSourceUrl} target="_blank" rel="noreferrer">{usageSource}</a>
+                          ) : usageSource}
+                          {usageMethod ? ` · ${usageMethod}` : ""}
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>

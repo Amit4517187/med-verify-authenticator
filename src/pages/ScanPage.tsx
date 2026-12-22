@@ -135,7 +135,7 @@ const ScanPage = () => {
       if (instantNameSearch) {
         const response = await fetch(finalUrl.replace(/\/analyze$/, "/search-medicine"), {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ medicineName: trimmedName }),
+          body: JSON.stringify({ medicineName: trimmedName, lang }),
         });
         const result = await response.json().catch(() => ({}));
         if (response.ok || result.status === "unavailable") {

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ResultsPage from "../pages/ResultsPage";
@@ -21,6 +21,30 @@ describe("lookup results", () => {
     expect(screen.getByText("Packaging Analysis").closest("li")).toHaveTextContent("Not Evaluated");
     expect(screen.getByText("Ledger: Unavailable")).toBeInTheDocument();
     expect(screen.queryByText("Low Risk")).toBeNull();
+  });
+
+  it("shows inline usage and its source for the Astikof result", () => {
+    renderResult({ status: "verified_database", drug_name: "Astikof T Syrup", composition: "Ambroxol + Guaifenesin",
+      usage_description: "Used for cough with excess mucus.", usage_source: "Product information",
+      usage_source_url: "https://www.truemeds.in/medicine/example" });
+    expect(screen.getByText("What it is used for:")).toBeInTheDocument();
+    expect(screen.getByText("Used for cough with excess mucus.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Product information" })).toBeInTheDocument();
+  });
+
+  it("loads sourced uses without delaying the medicine identity result", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: "available",
+      usage_description: "Relieves minor pain.", usage_source: "Published label",
+      usage_source_url: "https://dailymed.nlm.nih.gov/" })));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderResult({ status: "catalogue_match", drug_name: "Example Tablet", composition: "Example ingredient" });
+      expect(screen.getByRole("heading", { name: "Medicine name found" })).toBeInTheDocument();
+      expect(await screen.findByText("Relieves minor pain.")).toBeInTheDocument();
+      expect(fetchMock.mock.calls[0][0]).toMatch(/\/medicine-usage$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each([["not_found", "Barcode not found"], ["unavailable", "Lookup unavailable"],
